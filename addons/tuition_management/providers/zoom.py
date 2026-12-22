@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import logging
+from datetime import timedelta
 from types import SimpleNamespace
 
 import requests
@@ -10,6 +11,18 @@ from odoo.exceptions import UserError
 from .base import VirtualClassroomProvider
 
 _logger = logging.getLogger(__name__)
+
+# Zoom only reports a host as busy once its meeting is actually live, i.e.
+# after the tutor has opened it in the Zoom client. For this many minutes
+# after Odoo creates a meeting on a host, that host is kept out of the free
+# pool so a second class started in the meantime isn't put on the same user.
+# After that (or once the meeting is live) Zoom's live status alone decides.
+ZOOM_CLAIM_MINUTES = 10
+
+# Arbitrary constant key for the Postgres advisory lock that serialises host
+# selection, so two tutors clicking Start at the same moment can't both pick
+# the same free host.
+_HOST_PICK_LOCK_KEY = 74_210_901
 
 
 class ZoomProvider(VirtualClassroomProvider):
@@ -116,10 +129,46 @@ class ZoomProvider(VirtualClassroomProvider):
         _logger.info('Zoom List Users returned %d user(s): %s', len(users), emails)
         return users
 
-    def _pick_from_pool(self, candidates):
-        """Manually curated accounts (virtual.classroom.zoom.account) — each
-        row is its own separate app/account registration with its own token."""
+    def _claimed_hosts(self, meeting):
+        """Hosts that Odoo put a class on within the last ZOOM_CLAIM_MINUTES
+        and that Zoom may not report as live yet (the tutor hasn't opened it).
+        Returns {lower-cased host email: occurrence display name}."""
+        cutoff = fields.Datetime.now() - timedelta(minutes=ZOOM_CLAIM_MINUTES)
+        claims = self.env['virtual.classroom.meeting'].sudo().search([
+            ('provider', '=', 'zoom'),
+            ('state', '=', 'ready'),
+            ('id', '!=', meeting.id),
+            ('zoom_host_email', '!=', False),
+            ('zoom_claimed_at', '>', cutoff),
+            ('occurrence_id.lesson_status', 'not in', ('completed', 'cancelled')),
+        ])
+        return {m.zoom_host_email.lower(): m.occurrence_id.display_name for m in claims}
+
+    def _busy_error(self, total, live, starting):
+        parts = []
+        if live:
+            parts.append('in a live class: %s' % ', '.join(live))
+        if starting:
+            parts.append('just started a class: %s' % ', '.join(
+                '%s (%s)' % (email, lesson) for email, lesson in starting))
+        detail = ' — %s' % '; '.join(parts) if parts else ''
+        return UserError(
+            'All %d Zoom hosts are currently in use%s. Please try again once a '
+            'class has ended.' % (total, detail)
+        )
+
+    def _pick_from_pool(self, candidates, meeting):
+        """Manually curated accounts (virtual.classroom.zoom.account) — one
+        row per Zoom host. Rows may share the same app credentials (several
+        users under one Zoom account) or each be a separate account."""
+        claimed = self._claimed_hosts(meeting)
+        live, starting = [], []
         for account in candidates:
+            host = (account.host_email or '').lower()
+            if host in claimed:
+                _logger.info('Zoom host %s skipped: class just started on it (%s)', account.host_email, claimed[host])
+                starting.append((account.host_email, claimed[host]))
+                continue
             try:
                 busy = self._account_is_busy(account)
             except Exception as exc:
@@ -136,12 +185,14 @@ class ZoomProvider(VirtualClassroomProvider):
                 'last_checked_at': fields.Datetime.now(),
                 'last_check_error': False,
             })
-            if not busy:
-                return account
+            if busy:
+                live.append(account.host_email)
+                continue
+            return account
 
-        raise UserError('All configured Zoom accounts are currently in use. Please choose another platform or try again shortly.')
+        raise self._busy_error(len(candidates), live, starting)
 
-    def _pick_from_master(self, master):
+    def _pick_from_master(self, master, meeting):
         """Auto-discovery mode: one master app, one token, every active user
         under the account is a candidate host — no manual account list needed."""
         token = self._access_token(master)
@@ -149,19 +200,31 @@ class ZoomProvider(VirtualClassroomProvider):
         if not users:
             raise UserError('No active Zoom users were found under the configured master account.')
 
-        emails = [u.get('email') for u in users if u.get('email')]
-        if master.host_email and master.host_email in emails:
-            emails.remove(master.host_email)
-            emails.insert(0, master.host_email)
+        # Licensed users (type 2) first — Zoom cuts Basic users' meetings off
+        # at 40 minutes — and the configured preferred host first among those.
+        preferred = (master.host_email or '').lower()
+        users = sorted(
+            (u for u in users if u.get('email')),
+            key=lambda u: (u.get('type') != 2, u['email'].lower() != preferred),
+        )
+        emails = [u['email'] for u in users]
 
+        claimed = self._claimed_hosts(meeting)
+        live, starting = [], []
         for email in emails:
+            if email.lower() in claimed:
+                _logger.info('Zoom user %s skipped: class just started on it (%s)', email, claimed[email.lower()])
+                starting.append((email, claimed[email.lower()]))
+                continue
             try:
                 busy = self._user_is_busy(token, email)
             except Exception as exc:
                 _logger.warning('Zoom user %s availability check failed: %s', email, exc)
                 continue
             _logger.info('Zoom user %s is %s', email, 'busy' if busy else 'free')
-            if not busy:
+            if busy:
+                live.append(email)
+            else:
                 _logger.info('Zoom master auto-discovery picked host: %s', email)
                 return SimpleNamespace(
                     id=False,
@@ -172,22 +235,25 @@ class ZoomProvider(VirtualClassroomProvider):
                     _cached_token=token,
                 )
 
-        raise UserError('All Zoom users under the configured master account are currently in use. Please choose another platform or try again shortly.')
+        raise self._busy_error(len(emails), live, starting)
 
-    def _get_available_account(self):
+    def _get_available_account(self, meeting):
         accounts = self.env['virtual.classroom.zoom.account'].sudo().search(
             [('active', '=', True)], order='sequence, id'
         )
         if accounts:
-            return self._pick_from_pool(list(accounts))
+            return self._pick_from_pool(list(accounts), meeting)
 
         master = self._legacy_account()
         if not master:
             self._require_config({'Account ID': False, 'Client ID': False, 'Client Secret': False}, 'Zoom')
-        return self._pick_from_master(master)
+        return self._pick_from_master(master, meeting)
 
     def create_or_get_meeting(self, meeting):
-        account = self._get_available_account()
+        # Serialise host selection across concurrent Starts until this
+        # transaction commits (which is when the new claim becomes visible).
+        self.env.cr.execute('SELECT pg_advisory_xact_lock(%s)', [_HOST_PICK_LOCK_KEY])
+        account = self._get_available_account(meeting)
         _logger.info(
             'Zoom: starting class for occurrence %s using host %s (pool account: %s)',
             meeting.occurrence_id.id, account.host_email,
@@ -237,6 +303,8 @@ class ZoomProvider(VirtualClassroomProvider):
             'host_url': data.get('start_url'),
             'provider_payload': data,
             'zoom_account_id': account.id if getattr(account, 'id', False) else False,
+            'zoom_host_email': data.get('host_email') or account.host_email,
+            'zoom_claimed_at': fields.Datetime.now(),
         }
 
     def cancel_meeting(self, meeting):

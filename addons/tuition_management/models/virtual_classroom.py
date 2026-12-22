@@ -64,6 +64,19 @@ class VirtualClassroomMeeting(models.Model):
         index=True,
         readonly=True,
     )
+    zoom_host_email = fields.Char(
+        string='Zoom Host',
+        index=True,
+        readonly=True,
+        help="Zoom user the system picked automatically to host this meeting.",
+    )
+    zoom_claimed_at = fields.Datetime(
+        string='Zoom Host Claimed At',
+        readonly=True,
+        help="When this meeting was created on its Zoom host. For a few minutes "
+             "afterwards the host is kept out of the free pool so a second class "
+             "isn't put on it before this one opens in Zoom.",
+    )
     google_account_id = fields.Many2one(
         'virtual.classroom.google.account',
         string='Google Meet Account Used',
@@ -115,6 +128,8 @@ class VirtualClassroomMeeting(models.Model):
                 'error_message': False,
                 'expires_at': False,
                 'zoom_account_id': False,
+                'zoom_host_email': False,
+                'zoom_claimed_at': False,
                 'google_account_id': False,
             })
             service.start_meeting(meeting.occurrence_id, meeting.provider)

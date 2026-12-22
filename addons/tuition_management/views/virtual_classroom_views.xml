@@ -11,6 +11,7 @@
                 <field name="provider"/>
                 <field name="state"/>
                 <field name="meeting_id"/>
+                <field name="zoom_host_email" optional="show"/>
                 <field name="last_sync_at"/>
             </list>
         </field>
@@ -49,6 +50,8 @@
                     </group>
                     <group string="Diagnostics">
                         <field name="zoom_account_id" invisible="provider != 'zoom'"/>
+                        <field name="zoom_host_email" invisible="provider != 'zoom'"/>
+                        <field name="zoom_claimed_at" invisible="provider != 'zoom'"/>
                         <field name="google_account_id" invisible="provider != 'google_meet'"/>
                         <field name="last_sync_at"/>
                         <field name="expires_at"/>

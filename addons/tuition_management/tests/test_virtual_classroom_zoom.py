@@ -49,6 +49,20 @@ def _availability_get_side_effect(states):
     return _side_effect
 
 
+def _master_get_side_effect(users, states):
+    """GET dispatch for auto-discovery mode: /v2/users returns `users`
+    (list of (email, type)); per-user live-meeting checks use `states`."""
+    availability = _availability_get_side_effect(states)
+
+    def _side_effect(url, **kwargs):
+        if url == 'https://api.zoom.us/v2/users':
+            return _response(200, {'users': [
+                {'email': email, 'type': user_type} for email, user_type in users
+            ]})
+        return availability(url, **kwargs)
+    return _side_effect
+
+
 @tagged('post_install', '-at_install')
 class TestVirtualClassroomZoom(TransactionCase):
 
@@ -83,7 +97,9 @@ class TestVirtualClassroomZoom(TransactionCase):
         })
 
     def test_zoom_creates_new_meeting_per_occurrence(self):
+        # Two hosts: the first one is claimed by Lesson A until it opens in Zoom.
         self._make_account('Account1', 10, 'acc1@example.com')
+        self._make_account('Account2', 20, 'acc2@example.com')
         occ_a = self.make_occurrence('Lesson A')
         occ_b = self.make_occurrence('Lesson B')
 
@@ -303,6 +319,7 @@ class TestVirtualClassroomZoom(TransactionCase):
 
     def test_student_join_url_does_not_reuse_other_occurrence_zoom_meeting(self):
         self._make_account('Account1', 10, 'acc1@example.com')
+        self._make_account('Account2', 20, 'acc2@example.com')
         occ_a = self.make_occurrence('Lesson A')
         occ_b = self.make_occurrence('Lesson B')
         grade = self.env['grade.master'].create({'name': 'Grade 8 Zoom Test'})
@@ -386,3 +403,100 @@ class TestVirtualClassroomZoom(TransactionCase):
                 self.env['virtual.classroom.meeting'].create({
                     'occurrence_id': occ.id, 'provider': 'zoom', 'state': 'ready',
                 })
+
+    # ------------------------------------------------------------------
+    # Concurrent classes across several Zoom hosts
+    # ------------------------------------------------------------------
+
+    def _start_all(self, occurrences, get_side_effect):
+        with patch('odoo.addons.tuition_management.providers.zoom.requests.post') as post, \
+             patch('odoo.addons.tuition_management.providers.zoom.requests.get') as get:
+            post.side_effect = _token_post_side_effect(itertools.count(1))
+            get.side_effect = get_side_effect
+            return [self.service.start_meeting(occ, 'zoom') for occ in occurrences]
+
+    def _make_four_accounts(self):
+        return [
+            self._make_account('Account%s' % i, i * 10, 'acc%s@example.com' % i)
+            for i in range(1, 5)
+        ]
+
+    def test_zoom_back_to_back_starts_use_different_hosts(self):
+        # Zoom reports nobody as live (no tutor has opened Zoom yet), but each
+        # new class must still land on a different host.
+        self._make_four_accounts()
+        occs = [self.make_occurrence('Lesson %s' % i) for i in range(4)]
+        meetings = self._start_all(occs, _availability_get_side_effect({}))
+
+        hosts = [m.zoom_host_email for m in meetings]
+        self.assertEqual(hosts, ['acc1@example.com', 'acc2@example.com',
+                                 'acc3@example.com', 'acc4@example.com'])
+        self.assertTrue(all(m.zoom_claimed_at for m in meetings))
+
+    def test_zoom_fifth_concurrent_class_raises(self):
+        self._make_four_accounts()
+        occs = [self.make_occurrence('Lesson %s' % i) for i in range(4)]
+        self._start_all(occs, _availability_get_side_effect({}))
+
+        with self.assertRaises(UserError) as ctx:
+            self._start_all([self.make_occurrence('Lesson 5')], _availability_get_side_effect({}))
+        self.assertIn('All 4 Zoom hosts', str(ctx.exception))
+
+    def test_zoom_host_free_again_once_class_ended_in_zoom(self):
+        # Lesson A opened in Zoom (claim window over) and has now ended, so
+        # Zoom reports acc1 as not live: it is reused straight away.
+        self._make_four_accounts()
+        meeting_a, = self._start_all([self.make_occurrence('Lesson A')], _availability_get_side_effect({}))
+        meeting_a.write({'zoom_claimed_at': fields.Datetime.now() - timedelta(minutes=11)})
+
+        meeting_b, = self._start_all([self.make_occurrence('Lesson B')], _availability_get_side_effect({}))
+        self.assertEqual(meeting_b.zoom_host_email, 'acc1@example.com')
+
+    def test_zoom_host_still_live_after_claim_window_is_skipped(self):
+        self._make_four_accounts()
+        meeting_a, = self._start_all([self.make_occurrence('Lesson A')], _availability_get_side_effect({}))
+        meeting_a.write({'zoom_claimed_at': fields.Datetime.now() - timedelta(minutes=11)})
+
+        meeting_b, = self._start_all(
+            [self.make_occurrence('Lesson B')],
+            _availability_get_side_effect({'acc1@example.com': 'busy'}),
+        )
+        self.assertEqual(meeting_b.zoom_host_email, 'acc2@example.com')
+
+    def test_zoom_completed_lesson_releases_claim(self):
+        self._make_four_accounts()
+        occ_a = self.make_occurrence('Lesson A')
+        self._start_all([occ_a], _availability_get_side_effect({}))
+        occ_a.write({'lesson_status': 'completed'})
+
+        meeting_b, = self._start_all([self.make_occurrence('Lesson B')], _availability_get_side_effect({}))
+        self.assertEqual(meeting_b.zoom_host_email, 'acc1@example.com')
+
+    def _set_master_config(self):
+        icp = self.env['ir.config_parameter'].sudo()
+        icp.set_param('tuition_management.zoom_account_id', 'master-account')
+        icp.set_param('tuition_management.zoom_client_id', 'master-client')
+        icp.set_param('tuition_management.zoom_client_secret', 'master-secret')
+        icp.set_param('tuition_management.zoom_host_email', 'info@example.com')
+
+    def test_zoom_master_auto_discovery_spreads_classes_over_users(self):
+        # No Zoom Accounts rows: users are discovered from the master app.
+        self._set_master_config()
+        users = [
+            ('basic@example.com', 1),
+            ('tutor1@example.com', 2),
+            ('info@example.com', 2),
+            ('tutor2@example.com', 2),
+        ]
+        occs = [self.make_occurrence('Lesson %s' % i) for i in range(4)]
+        meetings = self._start_all(occs, _master_get_side_effect(users, {}))
+
+        # Preferred host first, then the other licensed users, Basic last.
+        self.assertEqual([m.zoom_host_email for m in meetings], [
+            'info@example.com', 'tutor1@example.com',
+            'tutor2@example.com', 'basic@example.com',
+        ])
+        self.assertFalse(any(m.zoom_account_id for m in meetings))
+
+        with self.assertRaises(UserError):
+            self._start_all([self.make_occurrence('Lesson 5')], _master_get_side_effect(users, {}))
