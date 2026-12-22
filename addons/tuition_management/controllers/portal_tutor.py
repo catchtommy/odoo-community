@@ -937,11 +937,24 @@ class TutorPortal(http.Controller, PortalMixin):
             'tutor': tutor,
             'paid_bills': paid_bills,
             'pending_bills': pending_bills,
-            'total_paid': sum(bill.amount_total for bill in paid_bills),
-            'total_pending': sum(bill.amount_residual for bill in pending_bills),
+            # Totals are kept per currency (normally just the tutor's company
+            # currency, but a tutor who moved company has older runs in the
+            # previous company's currency) so amounts are never mixed.
+            'paid_totals': self._payment_totals_by_currency(paid_bills, 'amount_total', tutor),
+            'pending_totals': self._payment_totals_by_currency(pending_bills, 'amount_residual', tutor),
             'page_name': 'tutor_payments',
             'page_title': 'Payments',
         })
+
+    def _payment_totals_by_currency(self, rows, amount_field, tutor):
+        """[(currency, total)] for the rows, in order of first appearance.
+        With no rows, a single zero total in the tutor's company currency."""
+        totals = {}
+        for row in rows:
+            currency = row.currency_id or tutor.currency_id
+            entry = totals.setdefault(currency.id, [currency, 0.0])
+            entry[1] += getattr(row, amount_field)
+        return [tuple(entry) for entry in totals.values()] or [(tutor.currency_id, 0.0)]
 
     def _prepare_tutor_payment_rows(self, summaries):
         """Expose payroll summaries through the fields used by the existing portal template."""
@@ -956,6 +969,7 @@ class TutorPortal(http.Controller, PortalMixin):
                 invoice_date=invoice_date,
                 amount_total=summary.gross_pay,
                 amount_residual=0.0 if summary.payment_status == 'paid' else summary.gross_pay,
+                currency_id=summary.currency_id or run.currency_id,
                 payment_state='paid' if summary.payment_status == 'paid' else 'not_paid',
                 state='posted',
                 payment_status=summary.payment_status,

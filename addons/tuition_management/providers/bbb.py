@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import hashlib
 import logging
+import time
 import requests
 import xml.etree.ElementTree as ET
 from urllib.parse import urlencode
@@ -11,6 +12,10 @@ from odoo.exceptions import UserError
 from .base import VirtualClassroomProvider
 
 _logger = logging.getLogger(__name__)
+
+# Extra time a BBB room stays open after the lesson's scheduled length, so a
+# lesson that overruns isn't cut off.
+BBB_EXTRA_MINUTES = 60
 
 
 class BBBProvider(VirtualClassroomProvider):
@@ -38,15 +43,26 @@ class BBBProvider(VirtualClassroomProvider):
             'redirect': 'true',
         })
 
-    def create_or_get_meeting(self, meeting):
-        occurrence = meeting.occurrence_id
-        meeting_id = meeting.meeting_id or 'tuition-occ-%s' % occurrence.id
-        moderator_password = 'mod-%s' % occurrence.id
-        attendee_password = 'att-%s' % occurrence.id
-
-        duration = 60
+    def _room_duration(self, occurrence):
+        """Minutes the BBB room may run: the lesson's scheduled length plus
+        BBB_EXTRA_MINUTES. BBB counts it from when the meeting actually
+        starts, i.e. when the first person (tutor or student) joins, so a
+        lesson started late still gets its full length + 1h. Leaving and
+        rejoining doesn't restart it while the room stays open."""
+        length = 60
         if occurrence.start_datetime and occurrence.stop_datetime:
-            duration = int((occurrence.stop_datetime - occurrence.start_datetime).total_seconds() / 60)
+            length = int((occurrence.stop_datetime - occurrence.start_datetime).total_seconds() / 60)
+        return max(length, 1) + BBB_EXTRA_MINUTES
+
+    def create_or_get_meeting(self, meeting, occurrence=None):
+        # The room is shared by every lesson of the course; `occurrence` is
+        # the lesson being started (the row's own occurrence_id is whichever
+        # lesson first created the room, which only fixes the passwords).
+        occurrence = occurrence or meeting.occurrence_id
+        moderator_password = 'mod-%s' % meeting.occurrence_id.id
+        attendee_password = 'att-%s' % meeting.occurrence_id.id
+        duration = self._room_duration(occurrence)
+        meeting_id = self._resolve_meeting_id(meeting, moderator_password, duration)
 
         try:
             response = requests.get(self._api_url('create', {
@@ -115,6 +131,79 @@ class BBBProvider(VirtualClassroomProvider):
         password = payload.get('moderatorPW') or 'mod-%s' % meeting.occurrence_id.id
         if not meeting_id:
             return True
+        return self._end_meeting(meeting_id, password)
+
+    def _resolve_meeting_id(self, meeting, moderator_password, duration):
+        """Return the meetingID to create the course room under.
+
+        The course room is reused across lessons, and BBB's create call
+        returns a room that already exists under that ID unchanged: with the
+        time limit (and start time) of the lesson it was created for, and even
+        if it was forcibly ended (joins then fail until BBB forgets it). So
+        the live room is checked on every Start:
+
+        - new room (none stored, e.g. after Reset Virtual Classroom): new ID;
+        - not on the server (closed normally): reuse the ID;
+        - forcibly ended but still held by BBB: new ID;
+        - people in it: reuse it, so a lesson in progress is never cut short
+          (e.g. the tutor rejoining after a dropped connection);
+        - empty, already set up for this lesson's time limit: reuse it;
+        - empty, set up for another lesson: end it and use a new ID; if
+          ending fails, reuse it so the class isn't split across two rooms;
+        - can't be checked: reuse the ID (change nothing).
+
+        A new ID is time-stamped, so it can never be one BBB just ended.
+        """
+        fresh_id = 'tuition-occ-%s-%s' % (meeting.occurrence_id.id, int(time.time()))
+        meeting_id = meeting.meeting_id
+        if not meeting_id:
+            return fresh_id
+        info = self._live_meeting_info(meeting_id)
+        if info is None or not info['exists']:
+            return meeting_id
+        if info['ended']:
+            return fresh_id
+        if info['participants']:
+            return meeting_id
+        if info['duration'] == duration:
+            return meeting_id
+        payload = meeting.provider_payload or {}
+        if self._end_meeting(meeting_id, payload.get('moderatorPW') or moderator_password):
+            return fresh_id
+        _logger.warning('Could not end BBB room %s to set it up for a new lesson; keeping it.', meeting_id)
+        return meeting_id
+
+    def _live_meeting_info(self, meeting_id):
+        """{'exists', 'ended', 'duration', 'participants'} for the room under
+        meeting_id on the BBB server, or None if it couldn't be checked."""
+        try:
+            response = requests.get(self._api_url('getMeetingInfo', {
+                'meetingID': meeting_id,
+            }), timeout=10)
+            root = ET.fromstring(response.text)
+        except (requests.exceptions.RequestException, ET.ParseError) as exc:
+            _logger.warning('BBB getMeetingInfo failed for %s: %s', meeting_id, exc)
+            return None
+        if root.findtext('returncode') != 'SUCCESS':
+            if root.findtext('messageKey') == 'notFound':
+                return {'exists': False, 'ended': False, 'duration': 0, 'participants': 0}
+            _logger.warning('BBB getMeetingInfo for %s returned %s', meeting_id,
+                            root.findtext('message') or root.findtext('messageKey'))
+            return None
+
+        def _int(tag):
+            try:
+                return int(root.findtext(tag) or 0)
+            except ValueError:
+                return 0
+        return {
+            'exists': True,
+            'ended': (root.findtext('hasBeenForciblyEnded') or '').strip().lower() == 'true',
+            'duration': _int('duration'),
+            'participants': _int('participantCount'),
+        }
+
+    def _end_meeting(self, meeting_id, password):
         try:
             response = requests.get(self._api_url('end', {
                 'meetingID': meeting_id,

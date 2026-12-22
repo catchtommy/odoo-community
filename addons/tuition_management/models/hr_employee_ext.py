@@ -24,6 +24,7 @@ class HrEmployee(models.Model):
         ('work_email', 'email'),
         ('work_phone', 'phone'),
         ('tz', 'timezone'),
+        ('company_id', 'company_id'),
     ]
 
     def write(self, vals):

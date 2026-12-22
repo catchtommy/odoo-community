@@ -188,6 +188,119 @@ class TestVirtualClassroomZoom(TransactionCase):
         ])
         self.assertEqual(count, 1)
 
+    def _bbb_side_effect(self, calls, info=None, end_ok=True):
+        """Fake BBB API. `info` is (duration, participants, forcibly_ended)
+        for getMeetingInfo, or None for notFound."""
+        def _side_effect(url, **kwargs):
+            action = url.split('/bigbluebutton/api/')[1].split('?')[0]
+            calls.append((action, url))
+            if action == 'getMeetingInfo':
+                if info is None:
+                    return _response(200, text=(
+                        '<response><returncode>FAILED</returncode>'
+                        '<messageKey>notFound</messageKey></response>'))
+                return _response(200, text=(
+                    '<response><returncode>SUCCESS</returncode><duration>%s</duration>'
+                    '<participantCount>%s</participantCount>'
+                    '<hasBeenForciblyEnded>%s</hasBeenForciblyEnded></response>' % info))
+            if action == 'end' and not end_ok:
+                return _response(200, text='<response><returncode>FAILED</returncode></response>')
+            return _response(200, text='<response><returncode>SUCCESS</returncode></response>')
+        return _side_effect
+
+    def _setup_bbb(self):
+        self.env['ir.config_parameter'].sudo().set_param(
+            'tuition_management.bbb_server_url', 'https://bbb.example.com')
+        self.env['ir.config_parameter'].sudo().set_param('tuition_management.bbb_secret', 'secret')
+
+    def _existing_bbb_meeting(self, occ):
+        room_id = 'tuition-occ-%s' % occ.id
+        return self.env['virtual.classroom.meeting'].create({
+            'occurrence_id': occ.id,
+            'provider': 'bbb',
+            'state': 'ready',
+            'meeting_id': room_id,
+            'provider_payload': {
+                'meetingID': room_id,
+                'moderatorPW': 'mod-%s' % occ.id,
+                'attendeePW': 'att-%s' % occ.id,
+            },
+        })
+
+    def _bbb_calls(self, func, **kwargs):
+        calls = []
+        with patch('odoo.addons.tuition_management.providers.bbb.requests.get',
+                   side_effect=self._bbb_side_effect(calls, **kwargs)):
+            result = func()
+        return result, calls
+
+    def _start_bbb(self, occ, **kwargs):
+        meeting, calls = self._bbb_calls(lambda: self.service.start_meeting(occ, 'bbb'), **kwargs)
+        return meeting, [action for action, _url in calls], calls[-1][1]
+
+    def test_bbb_room_limit_is_lesson_length_plus_one_hour(self):
+        self._setup_bbb()
+        occ = self.make_occurrence('Lesson A')  # 60-minute lesson
+        meeting, actions, create_url = self._start_bbb(occ)
+        self.assertEqual(actions, ['create'])
+        self.assertIn('duration=120', create_url)
+        # Time-stamped, so never an ID that BBB has just ended (e.g. on Reset).
+        self.assertTrue(meeting.meeting_id.startswith('tuition-occ-%s-' % occ.id))
+        self.assertEqual(meeting.provider_payload['meetingID'], meeting.meeting_id)
+
+    def test_bbb_shared_room_uses_the_started_lessons_length(self):
+        self._setup_bbb()
+        occ_a = self.make_occurrence('Lesson A')
+        self._existing_bbb_meeting(occ_a)
+        occ_b = self.make_occurrence('Lesson B')
+        occ_b.stop_datetime = occ_b.start_datetime + timedelta(minutes=90)
+        meeting, actions, create_url = self._start_bbb(occ_b, info=('120', '0', 'false'))
+        # Empty room set up for the 60-minute lesson: replaced for this one.
+        self.assertEqual(actions, ['getMeetingInfo', 'end', 'create'])
+        self.assertIn('duration=150', create_url)
+        self.assertNotEqual(meeting.meeting_id, 'tuition-occ-%s' % occ_a.id)
+
+    def test_bbb_closed_room_reuses_id(self):
+        self._setup_bbb()
+        occ = self.make_occurrence('Lesson A')
+        self._existing_bbb_meeting(occ)
+        meeting, actions, _url = self._start_bbb(occ, info=None)
+        self.assertEqual(actions, ['getMeetingInfo', 'create'])
+        self.assertEqual(meeting.meeting_id, 'tuition-occ-%s' % occ.id)
+
+    def test_bbb_empty_room_with_same_limit_is_reused(self):
+        self._setup_bbb()
+        occ = self.make_occurrence('Lesson A')
+        self._existing_bbb_meeting(occ)
+        meeting, actions, _url = self._start_bbb(occ, info=('120', '0', 'false'))
+        self.assertEqual(actions, ['getMeetingInfo', 'create'])
+        self.assertEqual(meeting.meeting_id, 'tuition-occ-%s' % occ.id)
+
+    def test_bbb_room_in_use_is_never_reset(self):
+        # e.g. the tutor rejoining after a dropped connection.
+        self._setup_bbb()
+        occ = self.make_occurrence('Lesson A')
+        self._existing_bbb_meeting(occ)
+        meeting, actions, _url = self._start_bbb(occ, info=('0', '3', 'false'))
+        self.assertNotIn('end', actions)
+        self.assertEqual(meeting.meeting_id, 'tuition-occ-%s' % occ.id)
+
+    def test_bbb_room_kept_when_end_fails(self):
+        self._setup_bbb()
+        occ = self.make_occurrence('Lesson A')
+        self._existing_bbb_meeting(occ)
+        meeting, _actions, _url = self._start_bbb(occ, info=('0', '0', 'false'), end_ok=False)
+        self.assertEqual(meeting.meeting_id, 'tuition-occ-%s' % occ.id)
+
+    def test_bbb_forcibly_ended_room_gets_new_id(self):
+        # e.g. the tutor clicked End Meeting and starts again straight away.
+        self._setup_bbb()
+        occ = self.make_occurrence('Lesson A')
+        self._existing_bbb_meeting(occ)
+        meeting, actions, _url = self._start_bbb(occ, info=('120', '0', 'true'))
+        self.assertEqual(actions, ['getMeetingInfo', 'create'])
+        self.assertNotEqual(meeting.meeting_id, 'tuition-occ-%s' % occ.id)
+
     def test_student_join_url_does_not_reuse_other_occurrence_zoom_meeting(self):
         self._make_account('Account1', 10, 'acc1@example.com')
         occ_a = self.make_occurrence('Lesson A')

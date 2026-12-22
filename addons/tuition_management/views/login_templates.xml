@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Users log in with their username (res.users.login), not
+         necessarily an email address: relabel the login field. -->
+    <template id="login_username_label" inherit_id="web.login" name="Login with Username">
+        <xpath expr="//label[@for='login']" position="replace">
+            <label for="login" class="form-label d-flex justify-content-between">Username</label>
+        </xpath>
+        <xpath expr="//input[@name='login']" position="attributes">
+            <attribute name="placeholder">Enter your username</attribute>
+        </xpath>
+    </template>
+</odoo>

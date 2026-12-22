@@ -102,6 +102,7 @@
                 <field name="subject_ids" widget="many2many_tags"/>
                 <field name="grade_ids" widget="many2many_tags"/>
                 <field name="employment_type" widget="badge"/>
+                <field name="company_id" optional="show" groups="base.group_multi_company"/>
                 <field name="status" widget="badge"/>
             </list>
         </field>
@@ -142,6 +143,8 @@
                     <group readonly="not can_edit_tutor">
                         <group string="Contact Information">
                             <field name="employee_id" options="{'no_create': True}"/>
+                            <field name="company_id" options="{'no_create': True}" groups="base.group_multi_company"/>
+                            <field name="currency_id" options="{'no_open': True}"/>
                             <field name="email"/>
                             <label for="phone" string="Phone"/>
                             <div class="d-flex gap-2">

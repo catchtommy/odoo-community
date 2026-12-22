@@ -13,6 +13,7 @@
                 <field name="demo_rate_type"/>
                 <field name="demo_percentage"/>
                 <field name="demo_hourly_rate"/>
+                <field name="currency_id" optional="show"/>
                 <field name="effective_from"/>
                 <field name="effective_to"/>
             </list>
@@ -40,6 +41,7 @@
                     <group>
                         <group string="Regular Pay">
                             <field name="standard_hourly_rate"/>
+                            <field name="currency_id" options="{'no_create': True}"/>
                         </group>
                         <group string="Demo Pay">
                             <field name="demo_rate_type"/>
@@ -60,6 +62,7 @@
                 <field name="active_flag" widget="boolean_toggle"/>
                 <field name="tutor_id"/>
                 <field name="fixed_amount"/>
+                <field name="currency_id" optional="show"/>
                 <field name="pay_frequency"/>
                 <field name="effective_from"/>
                 <field name="effective_to"/>
@@ -85,6 +88,7 @@
                     </group>
                     <group string="Fixed Pay">
                         <field name="fixed_amount"/>
+                        <field name="currency_id" options="{'no_create': True}"/>
                         <field name="pay_frequency"/>
                     </group>
                 </sheet>
@@ -183,10 +187,12 @@
                 <field name="payment_period_from"/>
                 <field name="payment_period_to"/>
                 <field name="payment_timezone"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+                <field name="currency_id" column_invisible="1"/>
                 <field name="run_status"/>
                 <field name="total_tutors"/>
                 <field name="total_hours"/>
-                <field name="total_gross_pay"/>
+                <field name="total_gross_pay" widget="monetary" options="{'currency_field': 'currency_id'}"/>
                 <field name="created_by"/>
             </list>
         </field>
@@ -216,13 +222,15 @@
                             <field name="payment_period_from" readonly="run_status not in ['draft', 'preview']"/>
                             <field name="payment_period_to" readonly="run_status not in ['draft', 'preview']"/>
                             <field name="payment_timezone" readonly="run_status not in ['draft', 'preview']"/>
+                            <field name="company_id" options="{'no_create': True}" readonly="run_status not in ['draft', 'preview']"/>
+                            <field name="currency_id" options="{'no_open': True}"/>
                             <field name="created_by"/>
                             <field name="created_date"/>
                         </group>
                         <group string="Payroll Liability">
                             <field name="total_tutors"/>
                             <field name="total_hours"/>
-                            <field name="total_gross_pay"/>
+                            <field name="total_gross_pay" widget="monetary" options="{'currency_field': 'currency_id'}"/>
                             <field name="approved_by"/>
                             <field name="approved_date"/>
                             <field name="paid_by"/>

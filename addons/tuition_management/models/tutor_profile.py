@@ -325,6 +325,16 @@ class TutorProfile(models.Model):
         ondelete='set null',
         help="Link to the HR employee record for this tutor.",
     )
+    company_id = fields.Many2one(
+        'res.company',
+        string='Company',
+        required=True,
+        default=lambda self: self.env.company,
+        help="Company the tutor works for. The tutor is paid in this company's "
+             "currency and is only included in this company's payroll runs.",
+    )
+    currency_id = fields.Many2one(
+        related='company_id.currency_id', string='Payment Currency', readonly=True)
     active = fields.Boolean(default=True)
     portal_user_id = fields.Many2one('res.users', string='Portal User', compute='_compute_portal_access', store=False)
     portal_login = fields.Char(string='Portal Login', compute='_compute_portal_access', store=False)
@@ -393,6 +403,7 @@ class TutorProfile(models.Model):
             self.email = self.employee_id.work_email or self.email
             self.phone = self.employee_id.work_phone or self.phone
             self.timezone = self.employee_id.tz or self.timezone
+            self.company_id = self.employee_id.company_id or self.company_id
 
     @api.depends_context('uid')
     def _compute_can_edit_tutor(self):
@@ -530,6 +541,13 @@ class TutorProfile(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        for vals in vals_list:
+            # A tutor linked to an HR employee belongs to the employee's
+            # company unless a company was chosen explicitly.
+            if vals.get('employee_id') and not vals.get('company_id'):
+                employee = self.env['hr.employee'].sudo().browse(vals['employee_id'])
+                if employee.company_id:
+                    vals['company_id'] = employee.company_id.id
         records = super().create(vals_list)
         for rec in records:
             if not rec.partner_id:

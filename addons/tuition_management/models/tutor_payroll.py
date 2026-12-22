@@ -30,7 +30,20 @@ class TutorSubjectRate(models.Model):
     effective_from = fields.Date(string='Effective From', required=True, default=fields.Date.context_today)
     effective_to = fields.Date(string='Effective To')
     active_flag = fields.Boolean(string='Active', default=True)
-    currency_id = fields.Many2one('res.currency', default=lambda self: self.env.company.currency_id)
+    # Defaults to the tutor's company currency when the rate is created, and
+    # is then kept (never recomputed): if the tutor later moves company the
+    # amount is not silently relabelled in another currency. Payroll refuses
+    # a rate whose currency differs from the run's; correct it here.
+    currency_id = fields.Many2one(
+        'res.currency', string='Currency', compute='_compute_currency_id',
+        store=True, readonly=False, precompute=True, required=True)
+
+    @api.depends('tutor_id')
+    def _compute_currency_id(self):
+        # Only unsaved rates follow the tutor (e.g. while picking the tutor
+        # in the form); a saved rate keeps its currency.
+        for rec in self.filtered(lambda r: not r.currency_id or not r._origin.id):
+            rec.currency_id = rec.tutor_id.company_id.currency_id or self.env.company.currency_id
 
     @api.onchange('category_id')
     def _onchange_category_id(self):
@@ -113,7 +126,20 @@ class TutorFixedRate(models.Model):
     effective_from = fields.Date(string='Effective From', required=True, default=fields.Date.context_today)
     effective_to = fields.Date(string='Effective To')
     active_flag = fields.Boolean(string='Active', default=True)
-    currency_id = fields.Many2one('res.currency', default=lambda self: self.env.company.currency_id)
+    # Defaults to the tutor's company currency when the rate is created, and
+    # is then kept (never recomputed): if the tutor later moves company the
+    # amount is not silently relabelled in another currency. Payroll refuses
+    # a rate whose currency differs from the run's; correct it here.
+    currency_id = fields.Many2one(
+        'res.currency', string='Currency', compute='_compute_currency_id',
+        store=True, readonly=False, precompute=True, required=True)
+
+    @api.depends('tutor_id')
+    def _compute_currency_id(self):
+        # Only unsaved rates follow the tutor (e.g. while picking the tutor
+        # in the form); a saved rate keeps its currency.
+        for rec in self.filtered(lambda r: not r.currency_id or not r._origin.id):
+            rec.currency_id = rec.tutor_id.company_id.currency_id or self.env.company.currency_id
 
     @api.constrains(
         'tutor_id', 'fixed_amount', 'effective_from', 'effective_to', 'active_flag',
@@ -262,6 +288,16 @@ class TutorPaymentEngine(models.AbstractModel):
         return rate, rate.demo_hourly_rate
 
     @api.model
+    def rate_currency_mismatch(self, tutor, currency, rate):
+        """A tutor must not be paid from a rate in another currency than the
+        run's (no conversion is done), e.g. after the tutor moved company.
+        Return a description of the mismatch, or False."""
+        if rate.currency_id and rate.currency_id != currency:
+            return "%s: rate in %s, run pays in %s" % (
+                tutor.display_name, rate.currency_id.name, currency.name)
+        return False
+
+    @api.model
     def resolveTutorRate(self, tutor, category, subject, isDemo=False, lessonDate=None):
         return self.resolve_tutor_rate(tutor, category, subject, isDemo, lessonDate)
 
@@ -345,7 +381,25 @@ class TutorPaymentRun(models.Model):
     total_gross_pay = fields.Float(string='Total Gross Pay', compute='_compute_totals', store=True)
     created_by = fields.Many2one('res.users', string='Created By', default=lambda self: self.env.user, readonly=True)
     created_date = fields.Datetime(string='Created Date', default=fields.Datetime.now, readonly=True)
-    currency_id = fields.Many2one('res.currency', default=lambda self: self.env.company.currency_id)
+    company_id = fields.Many2one(
+        'res.company',
+        string='Company',
+        required=True,
+        tracking=True,
+        default=lambda self: self.env.company,
+        help="Only tutors of this company are included, and the run is paid in its currency.",
+    )
+    # The currency the run is paid in: taken from the company when the
+    # company is set, then kept, so a later change of the company's currency
+    # doesn't relabel past runs (the company is locked once approved).
+    currency_id = fields.Many2one(
+        'res.currency', string='Currency', compute='_compute_currency_id',
+        store=True, readonly=True, precompute=True)
+
+    @api.depends('company_id')
+    def _compute_currency_id(self):
+        for rec in self:
+            rec.currency_id = rec.company_id.currency_id
     approved_by = fields.Many2one('res.users', string='Approved By', readonly=True)
     approved_date = fields.Datetime(string='Approved Date', readonly=True)
     paid_by = fields.Many2one('res.users', string='Paid By', readonly=True)
@@ -366,7 +420,7 @@ class TutorPaymentRun(models.Model):
             rec.total_hours = sum(rec.summary_ids.mapped('regular_hours')) + sum(rec.summary_ids.mapped('demo_hours'))
             rec.total_gross_pay = sum(rec.summary_ids.mapped('gross_pay'))
 
-    @api.constrains('payment_period_from', 'payment_period_to')
+    @api.constrains('payment_period_from', 'payment_period_to', 'company_id')
     def _check_period(self):
         for rec in self:
             if rec.payment_period_from and rec.payment_period_to and rec.payment_period_to < rec.payment_period_from:
@@ -375,10 +429,12 @@ class TutorPaymentRun(models.Model):
                 ('id', '!=', rec.id),
                 ('payment_period_from', '=', rec.payment_period_from),
                 ('payment_period_to', '=', rec.payment_period_to),
+                ('company_id', '=', rec.company_id.id),
             ], limit=1)
             if duplicate and not self.env.context.get('allow_duplicate_payroll_run'):
                 raise ValidationError(
-                    f"A tutor payroll run already exists for this period (Ref: {duplicate.name}). "
+                    f"A tutor payroll run already exists for {rec.company_id.name} for this period "
+                    f"(Ref: {duplicate.name}). "
                     f"Please open the existing run instead of creating a new one."
                 )
 
@@ -390,17 +446,20 @@ class TutorPaymentRun(models.Model):
         return super().create(vals_list)
 
     @api.model
-    def generate_tutor_payroll_run(self, start_date, end_date):
-        run = self.create({
+    def generate_tutor_payroll_run(self, start_date, end_date, company_id=False):
+        vals = {
             'payment_period_from': start_date,
             'payment_period_to': end_date,
-        })
+        }
+        if company_id:
+            vals['company_id'] = company_id
+        run = self.create(vals)
         run.action_generate_preview()
         return run
 
     @api.model
-    def generateTutorPayrollRun(self, startDate, endDate):
-        return self.generate_tutor_payroll_run(startDate, endDate)
+    def generateTutorPayrollRun(self, startDate, endDate, companyId=False):
+        return self.generate_tutor_payroll_run(startDate, endDate, companyId)
 
     @api.model
     def finalize_tutor_payments(self, run_id):
@@ -422,8 +481,11 @@ class TutorPaymentRun(models.Model):
             run.summary_ids.unlink()
             lessons = run._find_payable_lessons()
             if not lessons:
-                raise UserError("No completed payable lessons were found for this period.")
+                raise UserError(
+                "No completed payable lessons were found for %s tutors in this period."
+                % run.company_id.name)
             summaries_by_tutor = {}
+            currency_mismatches = []
             engine = self.env['tutor.payment.engine']
             for lesson in lessons:
                 tutor = lesson.tutor_id
@@ -454,6 +516,9 @@ class TutorPaymentRun(models.Model):
                     })
                 else:
                     calc = engine.calculate_lesson_payment(lesson, rate_date=run._lesson_local_date(lesson))
+                    mismatch = engine.rate_currency_mismatch(tutor, run.currency_id, calc['rate_record'])
+                    if mismatch and mismatch not in currency_mismatches:
+                        currency_mismatches.append(mismatch)
                     self.env['tutor.payment.line'].create({
                         'payment_run_id': run.id,
                         'tutor_payment_summary_id': summary.id,
@@ -470,10 +535,19 @@ class TutorPaymentRun(models.Model):
                 tutor = self.env['tutor.profile'].browse(tutor_id)
                 if tutor.employment_type == 'permanent':
                     fixed_rate, amount = engine.resolve_tutor_fixed_rate(tutor, run.payment_period_to)
+                    mismatch = engine.rate_currency_mismatch(tutor, run.currency_id, fixed_rate)
+                    if mismatch and mismatch not in currency_mismatches:
+                        currency_mismatches.append(mismatch)
                     summary.write({
                         'fixed_pay_amount': amount,
                         'tutor_fixed_rate_id': fixed_rate.id,
                     })
+            if currency_mismatches:
+                # Reported together so every rate can be fixed in one go.
+                raise UserError(
+                    "Some tutors' pay rates are in a different currency from this payroll run. "
+                    "Correct the currency (or amount) on these rates, then generate the preview again:\n- %s"
+                    % "\n- ".join(currency_mismatches))
             run.write({'run_status': 'preview'})
         return True
 
@@ -503,6 +577,8 @@ class TutorPaymentRun(models.Model):
         domain = [
             ('lesson_status', '=', 'completed'),
             ('tutor_id', '!=', False),
+            # One run per company: only this company's tutors are paid here.
+            ('tutor_id.company_id', '=', self.company_id.id),
             ('course_id', '!=', False),
             ('start_datetime', '>=', start_dt),
             ('start_datetime', '<', end_dt),
@@ -559,12 +635,22 @@ class TutorPaymentRun(models.Model):
         return True
 
     def write(self, vals):
-        protected_fields = {'payment_period_from', 'payment_period_to', 'payment_timezone'}
+        protected_fields = {'payment_period_from', 'payment_period_to', 'payment_timezone', 'company_id'}
         if protected_fields & set(vals):
             locked = self.filtered(lambda run: run.run_status in ('approved', 'paid'))
             if locked:
-                raise UserError("The period and timezone of approved or paid payroll runs cannot be changed.")
-        return super().write(vals)
+                raise UserError(
+                    "The period, timezone and company of approved or paid payroll runs cannot be changed.")
+        stale = self.browse()
+        if 'company_id' in vals:
+            # A preview built for another company's tutors (and currency) is
+            # no longer valid: drop it so it has to be regenerated.
+            stale = self.filtered(lambda run: run.summary_ids and run.company_id.id != vals['company_id'])
+        res = super().write(vals)
+        if stale:
+            stale.summary_ids.unlink()
+            super(TutorPaymentRun, stale).write({'run_status': 'draft'})
+        return res
 
     def unlink(self):
         if self.filtered(lambda run: run.run_status in ('approved', 'paid')):

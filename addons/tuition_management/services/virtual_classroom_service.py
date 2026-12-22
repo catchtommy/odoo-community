@@ -153,10 +153,22 @@ class VirtualClassroomService(models.AbstractModel):
                 'provider': provider_code,
                 'state': 'creating',
             })
+        else:
+            # The room is shared by every lesson of the course, but only the
+            # occurrence is locked above: lock the room row too, so two Starts
+            # at the same time can't each create their own BBB room. Re-read
+            # it after waiting, in case the other Start changed it.
+            self.env.cr.execute(
+                'SELECT id FROM virtual_classroom_meeting WHERE id = %s FOR UPDATE',
+                [meeting.id],
+            )
+            meeting.invalidate_recordset()
 
         meeting.write({'state': 'creating', 'error_message': False})
         try:
-            vals = self._provider(provider_code).create_or_get_meeting(meeting) or {}
+            # The room is shared by the course's lessons: tell the provider
+            # which lesson is starting (its length sets the room's limit).
+            vals = self._provider(provider_code).create_or_get_meeting(meeting, occurrence=occurrence) or {}
             vals.update({'state': 'ready', 'last_sync_at': fields.Datetime.now()})
             meeting.write(vals)
             # Link meeting to occurrence; provider is resolved from course, not stored on occurrence

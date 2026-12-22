@@ -688,7 +688,7 @@
             <div class="tm-stat-card">
                 <div class="tm-stat-card-top">
                     <div>
-                        <div class="tm-stat-value" style="color:var(--tm-green);">£<t t-esc="'%.2f' % total_paid"/></div>
+                        <div class="tm-stat-value" style="color:var(--tm-green);"><t t-foreach="paid_totals" t-as="total"><t t-if="not total_first"> + </t><t t-out="total[1]" t-options='{"widget": "monetary", "display_currency": total[0]}'/></t></div>
                         <div class="tm-stat-label">Total Paid</div>
                     </div>
                     <div class="tm-stat-icon green"><i class="fa fa-check-circle"/></div>
@@ -697,7 +697,7 @@
             <div class="tm-stat-card">
                 <div class="tm-stat-card-top">
                     <div>
-                        <div class="tm-stat-value" style="color:var(--tm-orange);">£<t t-esc="'%.2f' % total_pending"/></div>
+                        <div class="tm-stat-value" style="color:var(--tm-orange);"><t t-foreach="pending_totals" t-as="total"><t t-if="not total_first"> + </t><t t-out="total[1]" t-options='{"widget": "monetary", "display_currency": total[0]}'/></t></div>
                         <div class="tm-stat-label">Pending</div>
                     </div>
                     <div class="tm-stat-icon orange"><i class="fa fa-clock-o"/></div>
@@ -728,8 +728,8 @@
                                 <tr>
                                     <td class="fw-bold"><t t-esc="bill.name"/></td>
                                     <td style="white-space:nowrap;"><t t-if="bill.invoice_date" t-esc="bill.invoice_date" t-options='{"widget": "date"}'/><t t-else="">—</t></td>
-                                    <td>£<t t-esc="'%.2f' % bill.amount_total"/></td>
-                                    <td style="color:var(--tm-orange);font-weight:600;">£<t t-esc="'%.2f' % bill.amount_residual"/></td>
+                                    <td><t t-out="bill.amount_total" t-options='{"widget": "monetary", "display_currency": bill.currency_id}'/></td>
+                                    <td style="color:var(--tm-orange);font-weight:600;"><t t-out="bill.amount_residual" t-options='{"widget": "monetary", "display_currency": bill.currency_id}'/></td>
                                 </tr>
                             </t>
                         </tbody>
@@ -750,7 +750,7 @@
                                 <tr>
                                     <td class="fw-bold"><t t-esc="bill.name"/></td>
                                     <td style="white-space:nowrap;"><t t-if="bill.invoice_date" t-esc="bill.invoice_date" t-options='{"widget": "date"}'/><t t-else="">—</t></td>
-                                    <td>£<t t-esc="'%.2f' % bill.amount_total"/></td>
+                                    <td><t t-out="bill.amount_total" t-options='{"widget": "monetary", "display_currency": bill.currency_id}'/></td>
                                     <td><span class="tm-badge tm-badge-green">Paid</span></td>
                                 </tr>
                             </t>

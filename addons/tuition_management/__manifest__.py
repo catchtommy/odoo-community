@@ -1,6 +1,6 @@
 {
     "name": "Tuition Management",
-    "version": "19.0.2.13",
+    "version": "19.0.2.14",
     "summary": "Manage tuition courses, students, tutors and registrations",
     "category": "Education",
     "author": "Auto Generated",
@@ -58,6 +58,7 @@
         "views/user_permission_views.xml",
         "views/portal_css.xml",
         "views/portal_layout.xml",
+        "views/login_templates.xml",
         "views/portal_common.xml",
         "views/portal_student_views.xml",
         "views/portal_tutor_views.xml",
