@@ -105,6 +105,9 @@
                                 <field name="is_rescheduled" string="Rescheduled" readonly="1"/>
                                 <field name="attendance_marked" string="Attendance Marked"/>
                                 <button name="action_mark_attendance" type="object" string="Mark Attendance" class="btn-link" icon="fa-check-square-o"/>
+                                <button name="action_edit_lesson_time" type="object" string="Edit Time" class="btn-link" icon="fa-clock-o"
+                                        invisible="lesson_status not in ('scheduled', 'completed')"
+                                        groups="tuition_management.group_tuition_lesson_time_edit,base.group_system"/>
                                 <button name="action_cancel_lesson" type="object" string="Cancel Lesson" class="btn-link text-warning" icon="fa-ban" invisible="lesson_status == 'cancelled'"
                                         groups="tuition_management.group_tuition_lesson_cancel,base.group_system"/>
                                 <button name="action_view_cancellation_details" type="object"

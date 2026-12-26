@@ -44,6 +44,10 @@
         <field name="name">Tuition / Approve Attendance</field>
         <field name="privilege_id" ref="privilege_tuition_management"/>
     </record>
+    <record id="group_tuition_progress_report_approve" model="res.groups">
+        <field name="name">Tuition / Approve Progress Reports</field>
+        <field name="privilege_id" ref="privilege_tuition_management"/>
+    </record>
 
     <!-- — Finance — -->
     <record id="group_tuition_parent_invoice_view" model="res.groups">
@@ -156,6 +160,10 @@
         <field name="name">Tuition / Cancel Lesson</field>
         <field name="privilege_id" ref="privilege_tuition_management"/>
     </record>
+    <record id="group_tuition_lesson_time_edit" model="res.groups">
+        <field name="name">Tuition / Edit Lesson Time</field>
+        <field name="privilege_id" ref="privilege_tuition_management"/>
+    </record>
     <record id="group_tuition_lesson_uncancel" model="res.groups">
         <field name="name">Tuition / Revert Lesson Cancellation</field>
         <field name="privilege_id" ref="privilege_tuition_management"/>
@@ -215,8 +223,10 @@
             (4, ref('group_tuition_course_delete')),
             (4, ref('group_tuition_course_cancel')),
             (4, ref('group_tuition_lesson_cancel')),
+            (4, ref('group_tuition_lesson_time_edit')),
             (4, ref('group_tuition_lesson_uncancel')),
             (4, ref('group_tuition_attendance_approve')),
+            (4, ref('group_tuition_progress_report_approve')),
             (4, ref('group_tuition_settings_access')),
             (4, ref('group_tuition_reports_access')),
             (4, ref('group_tuition_company_currency_config')),

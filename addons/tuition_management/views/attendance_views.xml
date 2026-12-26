@@ -96,4 +96,43 @@
         </field>
     </record>
 
+    <record id="view_lesson_time_edit_wizard_form" model="ir.ui.view">
+        <field name="name">lesson.time.edit.wizard.form</field>
+        <field name="model">lesson.time.edit.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Edit Lesson Time">
+                <field name="occurrence_id" invisible="1"/>
+                <div class="alert alert-info" role="status">
+                    <i class="fa fa-globe me-1"/>
+                    The new time is taken in this lesson's scheduled timezone:
+                    <strong><field name="lesson_timezone" readonly="1" class="d-inline"/></strong>.
+                    The lesson date stays the same.<br/>
+                    Current lesson time: <field name="lesson_time_display" readonly="1" class="d-inline"/>
+                    (<field name="current_duration" readonly="1" class="d-inline"/> min)
+                </div>
+                <group>
+                    <label for="new_lesson_hour" string="New Start Time"/>
+                    <div class="d-flex align-items-center gap-1">
+                        <field name="new_lesson_hour" required="1" nolabel="1" placeholder="Hour" style="max-width: 5rem;"/>
+                        <span>:</span>
+                        <field name="new_lesson_minute" required="1" nolabel="1" placeholder="Min" style="max-width: 5rem;"/>
+                        <field name="new_lesson_ampm" required="1" nolabel="1" placeholder="AM/PM" style="max-width: 5rem;"/>
+                        <span class="text-muted ms-2">(<field name="lesson_timezone" readonly="1" nolabel="1" class="d-inline"/>)</span>
+                    </div>
+                    <field name="new_duration" required="1"/>
+                    <field name="reason" required="1" placeholder="e.g. Class ran 30 minutes only"/>
+                </group>
+                <div class="text-muted">
+                    <i class="fa fa-money me-1"/>
+                    Tutor payroll pays for the new duration. The time can't be changed once the
+                    lesson is in a payroll run.
+                </div>
+                <footer>
+                    <button name="action_confirm" type="object" string="Save Time" class="btn-primary"/>
+                    <button string="Discard" special="cancel" class="btn-secondary"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
 </odoo>

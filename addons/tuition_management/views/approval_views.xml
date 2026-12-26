@@ -64,6 +64,72 @@
 
 
 <!-- ═══════════════════════════════════════════════════════════════
+     PROGRESS REPORT APPROVALS  (progress.report state = 'submitted')
+═══════════════════════════════════════════════════════════════ -->
+<record id="view_approval_progress_report_search" model="ir.ui.view">
+    <field name="name">approval.progress.report.search</field>
+    <field name="model">progress.report</field>
+    <field name="arch" type="xml">
+        <search string="Search Progress Report Approvals">
+            <field name="name" string="Title"/>
+            <field name="student_id" string="Student"/>
+            <field name="course_id" string="Course"/>
+            <field name="tutor_id" string="Tutor"/>
+            <separator/>
+            <filter string="Group by Tutor" name="by_tutor" context="{'group_by': 'tutor_id'}"/>
+            <filter string="Group by Course" name="by_course" context="{'group_by': 'course_id'}"/>
+            <filter string="Group by Student" name="by_student" context="{'group_by': 'student_id'}"/>
+        </search>
+    </field>
+</record>
+
+<record id="view_approval_progress_report_list" model="ir.ui.view">
+    <field name="name">approval.progress.report.list</field>
+    <field name="model">progress.report</field>
+    <field name="arch" type="xml">
+        <list string="Progress Report Approvals" create="false" delete="false"
+              decoration-warning="state == 'submitted'">
+            <field name="report_date"/>
+            <field name="name" string="Title"/>
+            <field name="student_id"/>
+            <field name="course_id"/>
+            <field name="tutor_id"/>
+            <field name="overall_rating"/>
+            <field name="score"/>
+            <field name="max_score"/>
+            <field name="state" widget="badge" decoration-warning="state == 'submitted'"/>
+            <button name="action_open_report" type="object"
+                    string="View" class="btn-secondary btn-sm" icon="fa-eye"/>
+            <button name="action_approve" type="object"
+                    string="Approve" class="btn-primary btn-sm" icon="fa-check"
+                    invisible="state != 'submitted'"
+                    groups="tuition_management.group_tuition_progress_report_approve,base.group_erp_manager,base.group_system"/>
+            <button name="action_reject" type="object"
+                    string="Reject" class="btn-danger btn-sm" icon="fa-times"
+                    invisible="state != 'submitted'"
+                    confirm="Reject this progress report? To record a reason, open the report and fill in the Rejection Reason tab first."
+                    groups="tuition_management.group_tuition_progress_report_approve,base.group_erp_manager,base.group_system"/>
+        </list>
+    </field>
+</record>
+
+<record id="action_approval_progress_report" model="ir.actions.act_window">
+    <field name="name">Progress Report Approvals</field>
+    <field name="res_model">progress.report</field>
+    <field name="view_mode">list,form</field>
+    <field name="domain">[('state', '=', 'submitted')]</field>
+    <field name="view_ids" eval="[(5, 0, 0),
+        (0, 0, {'view_mode': 'list', 'view_id': ref('view_approval_progress_report_list')}),
+        (0, 0, {'view_mode': 'form', 'view_id': ref('view_progress_report_form')})]"/>
+    <field name="search_view_id" ref="view_approval_progress_report_search"/>
+    <field name="help" type="html">
+        <p class="o_view_nocontent_smiling_face">No progress reports waiting for approval</p>
+        <p>Reports that tutors submit from the portal appear here until they are approved or rejected.</p>
+    </field>
+</record>
+
+
+<!-- ═══════════════════════════════════════════════════════════════
      SUBSCRIPTION (PLAN) APPROVALS  (tuition.plan.line pending_approval)
 ═══════════════════════════════════════════════════════════════ -->
 <record id="view_approval_plan_line_list" model="ir.ui.view">

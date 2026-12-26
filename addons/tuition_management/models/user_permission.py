@@ -50,8 +50,10 @@ PERMISSION_GROUP_MAP = {
     'course_delete':              'group_tuition_course_delete',
     'course_cancel':              'group_tuition_course_cancel',
     'lesson_cancel':              'group_tuition_lesson_cancel',
+    'lesson_time_edit':           'group_tuition_lesson_time_edit',
     'lesson_uncancel':            'group_tuition_lesson_uncancel',
     'attendance_approve':         'group_tuition_attendance_approve',
+    'progress_report_approve':    'group_tuition_progress_report_approve',
     'settings_access':            'group_tuition_settings_access',
     'reports_access':             'group_tuition_reports_access',
     'company_currency_config':    'group_tuition_company_currency_config',
@@ -92,8 +94,10 @@ PERMISSION_LABELS = {
     'course_delete':              'Delete Courses',
     'course_cancel':              'Cancel Courses',
     'lesson_cancel':              'Cancel Lesson',
+    'lesson_time_edit':           'Edit Lesson Time',
     'lesson_uncancel':            'Revert Lesson Cancellation',
     'attendance_approve':         'Approve Attendance',
+    'progress_report_approve':    'Approve Progress Reports',
     'settings_access':            'Access Settings',
     'reports_access':             'Access Reports',
     'company_currency_config':    'Configure Company Currencies',
@@ -273,9 +277,16 @@ class UserPermissionGroup(models.Model):
     lesson_cancel = fields.Boolean(
         string='Cancel Lesson', tracking=True,
         help='Can cancel an individual scheduled lesson (class.schedule.occurrence).')
+    lesson_time_edit = fields.Boolean(
+        string='Edit Lesson Time', tracking=True,
+        help='Can change the start time and duration of a scheduled or completed lesson '
+             '(not its date). Tutor payroll pays for the new duration.')
     lesson_uncancel = fields.Boolean(
         string='Revert Lesson Cancellation', tracking=True,
         help='Can revert a cancelled lesson back to scheduled status.')
+    progress_report_approve = fields.Boolean(
+        string='Approve Progress Reports', tracking=True,
+        help='Can view and action the Progress Report Approvals menu (reports submitted by tutors).')
     attendance_approve = fields.Boolean(
         string='Approve Attendance', tracking=True,
         help='Can view and action the Attendance Approvals menu (lessons under review).')

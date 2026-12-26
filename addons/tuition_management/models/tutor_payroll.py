@@ -260,6 +260,29 @@ class ClassScheduleOccurrenceTutorPayment(models.Model):
              'Only internal users can set this flag.',
     )
 
+    def _check_not_in_payroll_run(self):
+        """A lesson's time is what payroll pays for, so it can't change once
+        the lesson is on a payroll line (any run status)."""
+        lines = self.env['tutor.payment.line'].sudo().search([('lesson_id', 'in', self.ids)])
+        if not lines:
+            return
+        line = lines[0]
+        raise UserError(
+            "Lesson %s is in tutor payroll run %s (%s), so its time can't be changed. "
+            "Delete or regenerate the draft/preview run first; approved or paid runs "
+            "can't be changed."
+            % (line.lesson_id.display_name, line.payment_run_id.name,
+               dict(line.payment_run_id._fields['run_status'].selection).get(
+                   line.payment_run_id.run_status, line.payment_run_id.run_status)))
+
+    def write(self, vals):
+        time_fields = [f for f in ('start_datetime', 'stop_datetime') if f in vals]
+        if time_fields:
+            changed = self.filtered(lambda r: any(
+                r[f] != fields.Datetime.to_datetime(vals[f]) for f in time_fields))
+            changed._check_not_in_payroll_run()
+        return super().write(vals)
+
 
 class TutorPaymentEngine(models.AbstractModel):
     _name = 'tutor.payment.engine'

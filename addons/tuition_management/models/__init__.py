@@ -6,3 +6,4 @@ from . import subjects, master, attendance, progress, subscription, course, enqu
 from . import report_mixin, report_class_status, report_subject_wise, report_tutor_wise, report_enquiry, report_course_discontinue, report_restart_followup, pricing_report
 from . import hr_employee_ext
 from . import study_material
+from . import lesson_time_wizard

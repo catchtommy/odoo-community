@@ -7,3 +7,5 @@ from . import test_tutor_payroll_company
 from . import test_study_material
 from . import test_inactive_tutor
 from . import test_schedule_tutor_change
+from . import test_lesson_time_edit
+from . import test_progress_report_approval

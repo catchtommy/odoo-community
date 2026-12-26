@@ -27,10 +27,13 @@
 
     <!-- Approvals -->
     <menuitem id="menu_tuition_approvals" name="Approvals" parent="menu_tuition_root" sequence="22"
-              groups="tuition_management.group_tuition_attendance_approve,tuition_management.group_tuition_subscription_approve,tuition_management.group_tuition_tutor_payroll_approve,tuition_management.group_tuition_parent_invoice_approve,base.group_system"/>
+              groups="tuition_management.group_tuition_attendance_approve,tuition_management.group_tuition_progress_report_approve,tuition_management.group_tuition_subscription_approve,tuition_management.group_tuition_tutor_payroll_approve,tuition_management.group_tuition_parent_invoice_approve,base.group_system"/>
     <menuitem id="menu_tuition_approval_attendance" name="Attendance Approvals"
               parent="menu_tuition_approvals" action="action_approval_attendance"
               groups="tuition_management.group_tuition_attendance_approve,base.group_system"/>
+    <menuitem id="menu_tuition_approval_progress_report" name="Progress Report Approvals"
+              parent="menu_tuition_approvals" action="action_approval_progress_report"
+              groups="tuition_management.group_tuition_progress_report_approve,base.group_erp_manager,base.group_system"/>
     <menuitem id="menu_tuition_approval_subscription" name="Subscription Approvals"
               parent="menu_tuition_approvals" action="action_approval_plan_lines"
               groups="tuition_management.group_tuition_subscription_approve,base.group_system"/>

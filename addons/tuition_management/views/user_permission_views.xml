@@ -151,7 +151,11 @@
                                                widget="boolean_toggle"/>
                                         <field name="lesson_cancel"
                                                widget="boolean_toggle"/>
+                                        <field name="lesson_time_edit"
+                                               widget="boolean_toggle"/>
                                         <field name="attendance_approve"
+                                               widget="boolean_toggle"/>
+                                        <field name="progress_report_approve"
                                                widget="boolean_toggle"/>
                                     </group>
                                 </div>

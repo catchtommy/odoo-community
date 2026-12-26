@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 from odoo import models, fields, api
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
+
+from .user_permission import user_has_permission
+
+REVIEW_STATES = ('approved', 'rejected')
 
 
 class ProgressReport(models.Model):
@@ -41,7 +45,36 @@ class ProgressReport(models.Model):
             for vals in vals_list:
                 if vals.get('state', 'draft') == 'draft':
                     vals['state'] = 'submitted'
+        if any(vals.get('state') in REVIEW_STATES for vals in vals_list):
+            self._check_can_review()
         return super().create(vals_list)
+
+    def write(self, vals):
+        # Approving/rejecting is the reviewer's decision: tutors (portal users)
+        # can edit their reports but never approve or reject them.
+        if vals.get('state') in REVIEW_STATES:
+            self._check_can_review()
+        return super().write(vals)
+
+    @api.model
+    def _user_can_review(self):
+        user = self.env.user
+        return (user_has_permission(user, 'progress_report_approve')
+                or user.has_group('base.group_erp_manager'))
+
+    @api.model
+    def _check_can_review(self):
+        if not self._user_can_review():
+            raise AccessError(
+                "You need the 'Approve Progress Reports' permission to approve or reject progress reports.")
+
+    def action_open_report(self):
+        self.ensure_one()
+        return {
+            'type': 'ir.actions.act_window', 'name': self.name,
+            'res_model': 'progress.report', 'view_mode': 'form', 'res_id': self.id,
+            'views': [(self.env.ref('tuition_management.view_progress_report_form').id, 'form')],
+        }
 
     def action_submit(self):
         for rec in self:

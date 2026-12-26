@@ -257,6 +257,10 @@
                     <button name="action_mark_attendance" type="object"
                             string="Mark / Edit Attendance" class="btn-primary" icon="fa-check-square-o"
                             invisible="not id or lesson_status == 'cancelled'"/>
+                    <button name="action_edit_lesson_time" type="object"
+                            string="Edit Time" class="btn-secondary" icon="fa-clock-o"
+                            invisible="not id or lesson_status not in ('scheduled', 'completed')"
+                            groups="tuition_management.group_tuition_lesson_time_edit,base.group_system"/>
                     <button name="action_cancel_lesson" type="object"
                             string="Cancel Lesson" class="btn-danger" icon="fa-ban"
                             invisible="not id or lesson_status == 'cancelled'"
