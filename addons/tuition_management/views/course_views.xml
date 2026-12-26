@@ -155,6 +155,21 @@
                             </list>
                         </field>
                     </page>
+                    <page string="Study Materials" name="study_materials">
+                        <field name="study_material_ids" context="{'default_course_id': id}">
+                            <list string="Study Materials">
+                                <field name="name"/>
+                                <field name="student_id"/>
+                                <field name="material_type"/>
+                                <field name="occurrence_id"/>
+                                <field name="file_name"/>
+                                <field name="uploaded_by_id"/>
+                                <field name="uploaded_by_role"/>
+                                <field name="create_date" string="Uploaded On"/>
+                                <button name="action_download" type="object" string="Download" icon="fa-download" class="btn-link"/>
+                            </list>
+                        </field>
+                    </page>
                     <page string="Demo Sessions" name="demo_sessions">
                         <field name="demo_session_ids">
                             <list string="Demo Sessions">

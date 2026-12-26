@@ -181,6 +181,11 @@ class StudentPortal(http.Controller, PortalMixin):
             ('student_id', '=', enrollment.student_id.id),
         ], order='report_date desc')
 
+        study_materials = request.env['course.study.material'].sudo().search([
+            ('course_id', '=', course.id),
+            ('student_id', '=', enrollment.student_id.id),
+        ])
+
         # Next upcoming session for the Join button on course detail
         from datetime import datetime as _dt
         next_session = request.env['class.schedule.occurrence'].sudo().search([
@@ -214,6 +219,10 @@ class StudentPortal(http.Controller, PortalMixin):
             'page_title': course.name,
             'next_session': next_session,
             'course_meeting_live': course_meeting_live,
+            'study_materials': study_materials,
+            'can_upload_material': enrollment.status == 'active',
+            'material_types': request.env['course.study.material']._fields['material_type'].selection,
+            'lesson_choices': request.env['course.study.material']._lesson_choices(course, self._get_user_tz()),
         })
 
     @http.route(['/my/courses/<int:course_id>/lessons'], type='http', auth='user', website=True)

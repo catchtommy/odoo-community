@@ -110,6 +110,10 @@ class TutorPortal(http.Controller, PortalMixin):
         course_progress_reports = request.env['progress.report'].sudo().search([
             ('course_id', '=', course.id),
         ], order='report_date desc')
+        # Study materials shared by the course's students (view / download only)
+        study_materials = request.env['course.study.material'].sudo().search([
+            ('course_id', '=', course.id),
+        ])
 
         vc_provider_labels = {'bbb': 'BigBlueButton', 'zoom': 'Zoom', 'google_meet': 'Google Meet'}
 
@@ -142,6 +146,7 @@ class TutorPortal(http.Controller, PortalMixin):
             'vc_success': kw.get('vc_success'),
             'next_session_dt_str': next_session_dt_str,
             'week_lesson_times': week_lesson_times,
+            'study_materials': study_materials,
         })
 
     @http.route(['/my/tutor/courses/<int:course_id>/update-provider'], type='http',
@@ -302,6 +307,13 @@ class TutorPortal(http.Controller, PortalMixin):
                 time_str = ''
             occ_data.append({'occ': occ, 'date_str': date_str, 'time_str': time_str})
 
+        # Study materials the students linked to these lessons
+        lesson_materials = {}
+        for material in request.env['course.study.material'].sudo().search([
+            ('occurrence_id', 'in', occurrences.ids),
+        ]):
+            lesson_materials.setdefault(material.occurrence_id.id, []).append(material)
+
         return request.render('tuition_management.portal_tutor_lessons', {
             'user': request.env.user,
             'is_tutor': True, 'is_student': False, 'is_parent': False,
@@ -312,6 +324,7 @@ class TutorPortal(http.Controller, PortalMixin):
             'current_week': week,
             'user_tz': self._get_user_tz(),
             'back_url': f'/my/tutor/courses/{course.id}',
+            'lesson_materials': lesson_materials,
             'page_name': 'tutor_lessons',
             'csrf_token': request.csrf_token(),
             'vc_error': kw.get('vc_error'),

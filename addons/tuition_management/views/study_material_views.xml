@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <record id="view_course_study_material_list" model="ir.ui.view">
+        <field name="name">course.study.material.list</field>
+        <field name="model">course.study.material</field>
+        <field name="arch" type="xml">
+            <list string="Study Materials">
+                <field name="name"/>
+                <field name="course_id"/>
+                <field name="student_id"/>
+                <field name="material_type"/>
+                <field name="occurrence_id"/>
+                <field name="file_name"/>
+                <field name="uploaded_by_id"/>
+                <field name="uploaded_by_role"/>
+                <field name="create_date" string="Uploaded On"/>
+                <button name="action_download" type="object" string="Download" icon="fa-download" class="btn-link"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_course_study_material_form" model="ir.ui.view">
+        <field name="name">course.study.material.form</field>
+        <field name="model">course.study.material</field>
+        <field name="arch" type="xml">
+            <form string="Study Material">
+                <header>
+                    <button name="action_download" type="object" string="Download" icon="fa-download"
+                            class="btn-secondary" invisible="not id"/>
+                </header>
+                <sheet>
+                    <div class="oe_title">
+                        <label for="name"/>
+                        <h1><field name="name" placeholder="e.g. Maths Workbook Grade 8"/></h1>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="course_id" options="{'no_create': True}"/>
+                            <field name="allowed_student_ids" invisible="1"/>
+                            <field name="student_id" options="{'no_create': True}"
+                                   domain="[('id', 'in', allowed_student_ids)]"/>
+                            <field name="material_type"/>
+                            <field name="occurrence_id" options="{'no_create': True}" placeholder="Any lesson"/>
+                        </group>
+                        <group>
+                            <field name="file" filename="file_name"/>
+                            <field name="file_name" invisible="1"/>
+                            <field name="uploaded_by_id"/>
+                            <field name="uploaded_by_role"/>
+                            <field name="create_date" string="Uploaded On" readonly="1"/>
+                        </group>
+                    </group>
+                    <group>
+                        <field name="description" placeholder="Notes for the tutor"/>
+                    </group>
+                    <group string="Visible To">
+                        <field name="tutor_ids" widget="many2many_tags"/>
+                        <field name="coordinator_id"/>
+                    </group>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_course_study_material_search" model="ir.ui.view">
+        <field name="name">course.study.material.search</field>
+        <field name="model">course.study.material</field>
+        <field name="arch" type="xml">
+            <search string="Study Materials">
+                <field name="name"/>
+                <field name="course_id"/>
+                <field name="student_id"/>
+                <field name="file_name"/>
+                <filter name="filter_textbook" string="Textbooks" domain="[('material_type', '=', 'textbook')]"/>
+                <filter name="filter_workbook" string="Workbooks" domain="[('material_type', '=', 'workbook')]"/>
+                <separator/>
+                <filter name="group_course" string="Course" context="{'group_by': 'course_id'}"/>
+                <filter name="group_student" string="Student" context="{'group_by': 'student_id'}"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_course_study_materials" model="ir.actions.act_window">
+        <field name="name">Study Materials</field>
+        <field name="res_model">course.study.material</field>
+        <field name="view_mode">list,form</field>
+        <field name="search_view_id" ref="view_course_study_material_search"/>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">No study materials yet</p>
+            <p>Students and parents upload textbooks, workbooks and notes for the tutor from the portal.
+               You only see the materials of courses you coordinate.</p>
+        </field>
+    </record>
+
+</odoo>

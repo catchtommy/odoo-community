@@ -9,3 +9,4 @@ from . import dashboard
 from . import public_enquiry
 from . import virtual_classroom
 from . import login_as
+from . import portal_study_material

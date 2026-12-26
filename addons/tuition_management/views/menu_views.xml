@@ -19,6 +19,7 @@
     <menuitem id="menu_tuition_demo_sessions" name="Demo Sessions" parent="menu_tuition_scheduling" action="action_demo_sessions"/>
     <menuitem id="menu_tuition_progress_reports" name="Progress Reports" parent="menu_tuition_scheduling" action="action_progress_reports"/>
     <menuitem id="menu_tuition_assignments" name="Assignments" parent="menu_tuition_scheduling" action="action_course_assignments"/>
+    <menuitem id="menu_tuition_study_materials" name="Study Materials" parent="menu_tuition_scheduling" action="action_course_study_materials"/>
     <menuitem id="menu_tuition_tutor_availability" name="Tutor Availability" parent="menu_tuition_scheduling" action="action_tutor_availability_server"/>
 
     <!-- Enquiries -->

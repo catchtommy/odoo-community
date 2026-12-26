@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!--
+        Study materials are private to the student, the student's parent, the
+        course tutors (all through the portal controllers) and, in the backend,
+        the course coordinator and Settings administrators. Rules of different
+        groups are OR'ed, so an administrator matches the second rule.
+    -->
+    <record id="rule_course_study_material_coordinator" model="ir.rule">
+        <field name="name">Study Material: course coordinator</field>
+        <field name="model_id" ref="model_course_study_material"/>
+        <field name="domain_force">[('course_id.coordinator_id', '=', user.id)]</field>
+        <field name="groups" eval="[(4, ref('base.group_user'))]"/>
+    </record>
+
+    <record id="rule_course_study_material_admin" model="ir.rule">
+        <field name="name">Study Material: administrators</field>
+        <field name="model_id" ref="model_course_study_material"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+        <field name="groups" eval="[(4, ref('base.group_system'))]"/>
+    </record>
+</odoo>

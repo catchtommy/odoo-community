@@ -85,6 +85,10 @@
                                         <span class="tm-nav-badge"><t t-esc="assignment_count"/></span>
                                     </t>
                                 </a>
+                                <a href="/my/study-materials"
+                                   t-attf-class="tm-nav-item #{_page == 'study_materials' and 'active' or ''}">
+                                    Study Materials
+                                </a>
                             </t>
 
                             <t t-if="is_tutor">

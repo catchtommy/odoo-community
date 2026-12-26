@@ -1,0 +1,396 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+<!-- ═══════════════════════════════════════════════ -->
+<!-- STUDY MATERIALS — reusable snippets              -->
+<!-- ═══════════════════════════════════════════════ -->
+
+<!-- Flash message after upload / update / delete (?sm_msg=...&sm_err=1) -->
+<template id="study_material_flash" name="Study Material: Flash">
+    <t t-set="_sm_msg" t-value="request.params.get('sm_msg')"/>
+    <t t-if="_sm_msg">
+        <t t-set="_sm_is_err" t-value="request.params.get('sm_err')"/>
+        <div role="alert"
+             t-attf-style="font-size:13px;margin-bottom:16px;padding:10px 14px;border-radius:8px;border:1px solid #{_sm_is_err and '#f5c2c0' or '#b7e1c1'};background:#{_sm_is_err and '#fdecea' or '#eaf7ee'};color:#{_sm_is_err and '#a12622' or '#1e6b34'};">
+            <t t-esc="_sm_msg"/>
+        </div>
+    </t>
+</template>
+
+<!--
+    Table of materials.
+    Expects: materials, can_manage (bool), back_url;
+    optional: show_student (bool), show_course (bool)
+-->
+<template id="study_material_table" name="Study Material: Table">
+    <t t-if="materials">
+        <div style="overflow-x:auto;">
+        <table class="tm-table">
+            <thead>
+                <tr>
+                    <th>Title</th>
+                    <t t-if="show_course"><th>Course</th></t>
+                    <t t-if="show_student"><th>Student</th></t>
+                    <th>Type</th>
+                    <th>For lesson</th>
+                    <th>File</th>
+                    <th>Uploaded</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                <t t-foreach="materials" t-as="m">
+                    <tr>
+                        <td>
+                            <div style="font-weight:700;"><t t-esc="m.name"/></div>
+                            <t t-if="m.description">
+                                <div style="font-size:12px;color:var(--tm-text-light);white-space:pre-line;"><t t-esc="m.description"/></div>
+                            </t>
+                        </td>
+                        <t t-if="show_course"><td><t t-esc="m.course_id.name"/></td></t>
+                        <t t-if="show_student"><td><t t-esc="m.student_id.name"/></td></t>
+                        <td><span class="tm-badge tm-badge-purple"><t t-esc="(m.material_type or 'other').capitalize()"/></span></td>
+                        <td style="font-size:12px;">
+                            <t t-set="_lesson" t-value="m.lesson_label(user_tz)"/>
+                            <t t-if="_lesson"><span class="tm-badge tm-badge-orange" style="white-space:nowrap;"><t t-esc="_lesson"/></span></t>
+                            <t t-else=""><span style="color:var(--tm-text-light);">Any lesson</span></t>
+                        </td>
+                        <td style="font-size:12px;">
+                            <div><i class="fa fa-file-o"/> <t t-esc="m.file_name or '—'"/></div>
+                            <div style="color:var(--tm-text-light);"><t t-esc="m.file_size_label()"/></div>
+                        </td>
+                        <td style="font-size:12px;white-space:nowrap;">
+                            <div><t t-esc="m.create_date and m.create_date.strftime('%d %b %Y') or '—'"/></div>
+                            <div style="color:var(--tm-text-light);">
+                                <t t-esc="m.uploaded_by_id.name or ''"/>
+                                <t t-if="m.uploaded_by_role">(<t t-esc="m.uploaded_by_role.capitalize()"/>)</t>
+                            </div>
+                        </td>
+                        <td style="text-align:right;">
+                            <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;">
+                            <t t-if="m.can_display_inline()">
+                                <a t-attf-href="/my/study-materials/#{m.id}/download?inline=1" target="_blank" rel="noopener"
+                                   class="tm-btn tm-btn-outline tm-btn-sm" title="View"><i class="fa fa-eye"/> View</a>
+                            </t>
+                            <a t-attf-href="/my/study-materials/#{m.id}/download"
+                               class="tm-btn tm-btn-outline tm-btn-sm" title="Download"><i class="fa fa-download"/> Download</a>
+                            <t t-if="can_manage">
+                                <a t-attf-href="/my/study-materials/#{m.id}/edit?redirect=#{back_url}"
+                                   class="tm-btn tm-btn-outline tm-btn-sm" title="Edit"><i class="fa fa-pencil"/> Edit</a>
+                                <form t-attf-action="/my/study-materials/#{m.id}/delete" method="post" style="display:inline-block;"
+                                      onsubmit="return confirm('Delete this study material? This cannot be undone.');">
+                                    <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
+                                    <input type="hidden" name="redirect" t-att-value="back_url"/>
+                                    <button type="submit" class="tm-btn tm-btn-outline tm-btn-sm" title="Delete"
+                                            style="color:#dc2626 !important;border-color:#dc2626;">
+                                        <i class="fa fa-trash"/> Delete
+                                    </button>
+                                </form>
+                            </t>
+                            </div>
+                        </td>
+                    </tr>
+                </t>
+            </tbody>
+        </table>
+        </div>
+    </t>
+    <t t-else="">
+        <div class="tm-empty">
+            <i class="fa fa-folder-open-o"/>
+            <p>No study materials yet.</p>
+        </div>
+    </t>
+</template>
+
+<!--
+    Upload form.
+    Expects: upload_action, back_url, material_types;
+    optional: course_enrollments (shows a course dropdown), selected_enrollment_id
+-->
+<template id="study_material_upload_form" name="Study Material: Upload Form">
+    <form t-att-action="upload_action" method="POST" enctype="multipart/form-data"
+          style="padding:16px;border-top:1px solid var(--tm-border);">
+        <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
+        <input type="hidden" name="redirect" t-att-value="back_url"/>
+        <div style="font-weight:700;font-size:13px;margin-bottom:10px;"><i class="fa fa-upload"/> Upload a study material</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px 14px;">
+            <t t-if="course_enrollments">
+                <div>
+                    <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Course <span style="color:#dc2626;">*</span></label>
+                    <select name="enrollment_id" class="form-select form-select-sm" required="required"
+                            onchange="var v=this.value,s=this.form.elements['occurrence_id'];if(s){s.value='';Array.prototype.forEach.call(s.querySelectorAll('optgroup'),function(g){var off=g.getAttribute('data-enrollment')!==v;g.hidden=off;g.disabled=off;});}">
+                        <t t-if="len(course_enrollments) != 1"><option value="">— Select course —</option></t>
+                        <t t-foreach="course_enrollments" t-as="enr">
+                            <option t-att-value="enr.id" t-att-selected="enr.id == selected_enrollment_id">
+                                <t t-esc="enr.course_id.name"/>
+                            </option>
+                        </t>
+                    </select>
+                </div>
+            </t>
+            <div>
+                <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Title</label>
+                <input type="text" name="name" maxlength="200" class="form-control form-control-sm"
+                       placeholder="e.g. Maths Workbook Grade 8 (defaults to the file name)"/>
+            </div>
+            <div>
+                <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Type</label>
+                <select name="material_type" class="form-select form-select-sm">
+                    <t t-foreach="material_types" t-as="mt">
+                        <option t-att-value="mt[0]"><t t-esc="mt[1]"/></option>
+                    </t>
+                </select>
+            </div>
+            <div>
+                <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">For lesson <span style="font-weight:400;color:var(--tm-text-light);">(optional)</span></label>
+                <select name="occurrence_id" class="form-select form-select-sm">
+                    <option value="">Any lesson / general reference</option>
+                    <t t-if="lesson_choices_by_enrollment">
+                        <t t-set="_sel_enr" t-value="selected_enrollment_id or (len(course_enrollments) == 1 and course_enrollments[0].id) or 0"/>
+                        <t t-foreach="lesson_choices_by_enrollment" t-as="pair">
+                            <t t-set="_off" t-value="pair[0].id != _sel_enr"/>
+                            <optgroup t-att-label="pair[0].course_id.name" t-att-data-enrollment="pair[0].id"
+                                      t-att-hidden="_off or None" t-att-disabled="_off or None">
+                                <t t-foreach="pair[1]" t-as="lc">
+                                    <option t-att-value="lc[0]"><t t-esc="lc[1]"/></option>
+                                </t>
+                            </optgroup>
+                        </t>
+                    </t>
+                    <t t-else="">
+                        <t t-foreach="lesson_choices or []" t-as="lc">
+                            <option t-att-value="lc[0]"><t t-esc="lc[1]"/></option>
+                        </t>
+                    </t>
+                </select>
+                <div style="font-size:11px;color:var(--tm-text-light);margin-top:2px;">
+                    Pick a lesson if this file is for a specific class, so the tutor knows which one to use.
+                </div>
+            </div>
+            <div>
+                <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">File <span style="color:#dc2626;">*</span></label>
+                <input type="file" name="file" class="form-control form-control-sm" required="required"
+                       accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.epub,.jpg,.jpeg,.png,.webp"/>
+                <div style="font-size:11px;color:var(--tm-text-light);margin-top:2px;">
+                    PDF, Word, PowerPoint, Excel, text, EPUB or image. Max 25 MB.
+                </div>
+            </div>
+            <div style="grid-column:1/-1;">
+                <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Notes for the tutor</label>
+                <textarea name="description" rows="2" class="form-control form-control-sm"
+                          placeholder="e.g. Chapters 3–5 are what we are covering at school"/>
+            </div>
+            <div style="grid-column:1/-1;text-align:right;">
+                <button type="submit" class="tm-btn tm-btn-primary tm-btn-sm"><i class="fa fa-upload"/> Upload</button>
+            </div>
+        </div>
+    </form>
+</template>
+
+<!-- ═══════════════════════════════════════════════ -->
+<!-- STUDENT: STUDY MATERIALS OVERVIEW (all courses)  -->
+<!-- ═══════════════════════════════════════════════ -->
+<template id="portal_study_materials" name="Student: Study Materials">
+    <t t-call="tuition_management.portal_sidebar_layout">
+        <t t-set="page_name">study_materials</t>
+
+        <h5 style="margin:0 0 6px;font-weight:700;"><i class="fa fa-folder-open"/> Study Materials</h5>
+        <p style="font-size:13px;color:var(--tm-text-light);margin:0 0 16px;">
+            Share your textbooks, workbooks and notes with your tutor. Only you, your parent,
+            the tutors and the coordinator of the course can see them.
+        </p>
+
+        <t t-call="tuition_management.study_material_flash"/>
+
+        <t t-if="not enrollments">
+            <div class="tm-card">
+                <div class="tm-empty">
+                    <i class="fa fa-book"/>
+                    <p>You are not enrolled in any active courses yet.</p>
+                </div>
+            </div>
+        </t>
+        <t t-else="">
+            <div class="tm-card" style="margin-bottom:20px;">
+                <t t-call="tuition_management.study_material_upload_form">
+                    <t t-set="upload_action" t-value="'/my/study-materials/upload'"/>
+                    <t t-set="back_url" t-value="'/my/study-materials'"/>
+                    <t t-set="course_enrollments" t-value="enrollments"/>
+                </t>
+            </div>
+
+            <t t-foreach="groups" t-as="grp">
+                <div class="tm-card" style="margin-bottom:16px;">
+                    <div class="tm-card-header">
+                        <div class="tm-card-title">
+                            <i class="fa fa-book"/> <t t-esc="grp['course'].name"/>
+                            <span class="tm-badge tm-badge-blue" style="font-size:11px;margin-left:8px;"><t t-esc="len(grp['materials'])"/></span>
+                        </div>
+                        <a t-attf-href="/my/courses/#{grp['enrollment'].id}" class="tm-card-action">View Course</a>
+                    </div>
+                    <t t-call="tuition_management.study_material_table">
+                        <t t-set="materials" t-value="grp['materials']"/>
+                        <t t-set="can_manage" t-value="True"/>
+                        <t t-set="back_url" t-value="'/my/study-materials'"/>
+                    </t>
+                </div>
+            </t>
+        </t>
+    </t>
+</template>
+
+<!-- ═══════════════════════════════════════════════ -->
+<!-- STUDENT / PARENT: EDIT STUDY MATERIAL            -->
+<!-- ═══════════════════════════════════════════════ -->
+<template id="portal_study_material_edit" name="Study Material: Edit">
+    <t t-call="tuition_management.portal_sidebar_layout">
+        <t t-set="page_name">study_materials</t>
+
+        <div style="margin-bottom:16px;">
+            <a t-att-href="back_url" class="tm-btn tm-btn-outline tm-btn-sm"><i class="fa fa-arrow-left"/> Back</a>
+        </div>
+
+        <t t-call="tuition_management.study_material_flash"/>
+
+        <div class="tm-card" style="max-width:720px;">
+            <div class="tm-card-header">
+                <div class="tm-card-title"><i class="fa fa-pencil"/> Edit Study Material</div>
+            </div>
+            <div class="tm-card-body">
+                <div style="font-size:12px;color:var(--tm-text-light);margin-bottom:12px;">
+                    <i class="fa fa-book"/> <t t-esc="material.course_id.name"/>
+                    · <i class="fa fa-user"/> <t t-esc="material.student_id.name"/>
+                </div>
+                <form t-attf-action="/my/study-materials/#{material.id}/update" method="POST" enctype="multipart/form-data">
+                    <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
+                    <input type="hidden" name="redirect" t-att-value="back_url"/>
+                    <div class="mb-3">
+                        <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Title <span style="color:#dc2626;">*</span></label>
+                        <input type="text" name="name" maxlength="200" class="form-control form-control-sm" required="required"
+                               t-att-value="material.name"/>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Type</label>
+                        <select name="material_type" class="form-select form-select-sm">
+                            <t t-foreach="material_types" t-as="mt">
+                                <option t-att-value="mt[0]" t-att-selected="mt[0] == material.material_type"><t t-esc="mt[1]"/></option>
+                            </t>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">For lesson <span style="font-weight:400;color:var(--tm-text-light);">(optional)</span></label>
+                        <select name="occurrence_id" class="form-select form-select-sm">
+                            <option value="">Any lesson / general reference</option>
+                            <t t-foreach="lesson_choices" t-as="lc">
+                                <option t-att-value="lc[0]" t-att-selected="lc[0] == material.occurrence_id.id or None"><t t-esc="lc[1]"/></option>
+                            </t>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Notes for the tutor</label>
+                        <textarea name="description" rows="3" class="form-control form-control-sm"><t t-esc="material.description or ''"/></textarea>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">File</label>
+                        <div style="font-size:12px;margin-bottom:6px;">
+                            Current: <a t-attf-href="/my/study-materials/#{material.id}/download"><i class="fa fa-file-o"/> <t t-esc="material.file_name"/></a>
+                            (<t t-esc="material.file_size_label()"/>)
+                        </div>
+                        <input type="file" name="file" class="form-control form-control-sm"
+                               accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.epub,.jpg,.jpeg,.png,.webp"/>
+                        <div style="font-size:11px;color:var(--tm-text-light);margin-top:2px;">
+                            Leave empty to keep the current file. Max 25 MB.
+                        </div>
+                    </div>
+                    <div style="text-align:right;">
+                        <a t-att-href="back_url" class="tm-btn tm-btn-outline tm-btn-sm">Cancel</a>
+                        <button type="submit" class="tm-btn tm-btn-primary tm-btn-sm"><i class="fa fa-save"/> Save</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </t>
+</template>
+
+<!-- ═══════════════════════════════════════════════ -->
+<!-- STUDENT / PARENT course page: Study Materials    -->
+<!-- ═══════════════════════════════════════════════ -->
+<template id="portal_course_detail_study_materials" inherit_id="tuition_management.portal_course_detail"
+          name="Course Detail: Study Materials">
+    <xpath expr="//div[hasclass('tm-grid-2')]" position="before">
+        <t t-set="_sm_back" t-value="'/my/courses/%s' % enrollment.id"/>
+        <t t-call="tuition_management.study_material_flash"/>
+        <div class="tm-card" id="study-materials" style="margin-bottom:20px;">
+            <div class="tm-card-header">
+                <div class="tm-card-title">
+                    <i class="fa fa-folder-open"/> Study Materials
+                    <span class="tm-badge tm-badge-blue" style="font-size:11px;margin-left:8px;"><t t-esc="len(study_materials)"/></span>
+                </div>
+            </div>
+            <t t-call="tuition_management.study_material_table">
+                <t t-set="materials" t-value="study_materials"/>
+                <t t-set="can_manage" t-value="True"/>
+                <t t-set="back_url" t-value="_sm_back"/>
+            </t>
+            <t t-if="can_upload_material">
+                <t t-call="tuition_management.study_material_upload_form">
+                    <t t-set="upload_action" t-value="'/my/courses/%s/materials/upload' % enrollment.id"/>
+                    <t t-set="back_url" t-value="_sm_back"/>
+                </t>
+            </t>
+        </div>
+    </xpath>
+</template>
+
+<!-- ═══════════════════════════════════════════════ -->
+<!-- TUTOR course page: Study Materials (read only)   -->
+<!-- ═══════════════════════════════════════════════ -->
+<template id="portal_tutor_course_detail_study_materials" inherit_id="tuition_management.portal_tutor_course_detail"
+          name="Tutor Course Detail: Study Materials">
+    <xpath expr="//div[@id='course-progress-reports']/.." position="after">
+        <div class="tm-card" id="study-materials" style="margin-top:20px;">
+            <div class="tm-card-header">
+                <div class="tm-card-title">
+                    <i class="fa fa-folder-open"/> Student Study Materials
+                    <span class="tm-badge tm-badge-blue" style="font-size:11px;margin-left:8px;"><t t-esc="len(study_materials)"/></span>
+                </div>
+            </div>
+            <t t-call="tuition_management.study_material_table">
+                <t t-set="materials" t-value="study_materials"/>
+                <t t-set="can_manage" t-value="False"/>
+                <t t-set="show_student" t-value="True"/>
+                <t t-set="back_url" t-value="'/my/tutor/courses/%s' % course.id"/>
+            </t>
+        </div>
+    </xpath>
+</template>
+
+<!-- ═══════════════════════════════════════════════ -->
+<!-- TUTOR lessons page: materials linked per lesson  -->
+<!-- ═══════════════════════════════════════════════ -->
+<template id="portal_tutor_lessons_study_materials" inherit_id="tuition_management.portal_tutor_lessons"
+          name="Tutor Lessons: Study Materials">
+    <xpath expr="//th[text()='Attendance']" position="after">
+        <th>Study Materials</th>
+    </xpath>
+    <xpath expr="//td[span[contains(@t-attf-class, 'attendance_marked')]]" position="after">
+        <td style="font-size:12px;">
+            <t t-set="_lm" t-value="(lesson_materials or {}).get(od['occ'].id, [])"/>
+            <t t-if="_lm">
+                <t t-foreach="_lm" t-as="lm">
+                    <div style="white-space:nowrap;">
+                        <a t-attf-href="/my/study-materials/#{lm.id}/download#{lm.can_display_inline() and '?inline=1' or ''}"
+                           target="_blank" rel="noopener" t-att-title="lm.description or lm.file_name">
+                            <t t-esc="lm.name"/>
+                        </a>
+                        <span style="color:var(--tm-text-light);">(<t t-esc="lm.student_id.name"/>)</span>
+                    </div>
+                </t>
+            </t>
+            <t t-else=""><span style="color:var(--tm-text-light);">—</span></t>
+        </td>
+    </xpath>
+</template>
+
+</odoo>

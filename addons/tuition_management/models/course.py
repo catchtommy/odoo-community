@@ -105,6 +105,7 @@ class CourseMaster(models.Model):
     )
     progress_report_ids = fields.One2many('progress.report', 'course_id', string='Progress Reports')
     assignment_ids = fields.One2many('course.assignment', 'course_id', string='Assignments')
+    study_material_ids = fields.One2many('course.study.material', 'course_id', string='Study Materials')
     occurrence_ids = fields.One2many('class.schedule.occurrence', 'course_id', string='Schedule Occurrences')
     # UI-only toggle above the Lessons table: switches the Lesson Time column
     # from the schedule's timezone to the viewing user's timezone.
