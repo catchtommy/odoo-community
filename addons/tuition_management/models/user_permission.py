@@ -52,6 +52,7 @@ PERMISSION_GROUP_MAP = {
     'lesson_cancel':              'group_tuition_lesson_cancel',
     'lesson_time_edit':           'group_tuition_lesson_time_edit',
     'lesson_uncancel':            'group_tuition_lesson_uncancel',
+    'recording_view':             'group_tuition_recording_view',
     'attendance_approve':         'group_tuition_attendance_approve',
     'progress_report_approve':    'group_tuition_progress_report_approve',
     'settings_access':            'group_tuition_settings_access',
@@ -96,6 +97,7 @@ PERMISSION_LABELS = {
     'lesson_cancel':              'Cancel Lesson',
     'lesson_time_edit':           'Edit Lesson Time',
     'lesson_uncancel':            'Revert Lesson Cancellation',
+    'recording_view':             'View Lesson Recordings',
     'attendance_approve':         'Approve Attendance',
     'progress_report_approve':    'Approve Progress Reports',
     'settings_access':            'Access Settings',
@@ -284,6 +286,10 @@ class UserPermissionGroup(models.Model):
     lesson_uncancel = fields.Boolean(
         string='Revert Lesson Cancellation', tracking=True,
         help='Can revert a cancelled lesson back to scheduled status.')
+    recording_view = fields.Boolean(
+        string='View Lesson Recordings', tracking=True,
+        help='Can watch BigBlueButton lesson recordings and choose which tutors '
+             'may view them in the tutor portal.')
     progress_report_approve = fields.Boolean(
         string='Approve Progress Reports', tracking=True,
         help='Can view and action the Progress Report Approvals menu (reports submitted by tutors).')

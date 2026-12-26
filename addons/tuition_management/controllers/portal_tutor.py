@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from odoo import http, fields
 from odoo.http import request
+from werkzeug.urls import url_quote_plus
 from datetime import timedelta, datetime
 from types import SimpleNamespace
 import base64
@@ -329,6 +330,73 @@ class TutorPortal(http.Controller, PortalMixin):
             'csrf_token': request.csrf_token(),
             'vc_error': kw.get('vc_error'),
         })
+
+    # ──────────────────────────────────────────────
+    # RECORDINGS (BigBlueButton)
+    # ──────────────────────────────────────────────
+    # Only lessons a coordinator assigned to this tutor, whose auto-recording
+    # started inside the "Recording availability (days)" window. Listing is
+    # database only; BBB is asked about one lesson only when Watch is clicked.
+
+    @http.route(['/my/tutor/recordings'], type='http', auth='user', website=True)
+    def portal_tutor_recordings(self, **kw):
+        tutor = self._get_tutor()
+        service = request.env['virtual.classroom.service'].sudo()
+        lessons = service.tutor_recording_lessons(tutor)
+        if not lessons:
+            if kw.get('vc_error'):
+                return request.redirect('/my/tutor/courses?vc_error=%s' % url_quote_plus(kw['vc_error']))
+            return request.redirect('/my/tutor/courses')
+
+        course_groups = []
+        by_course = {}
+        for occ in lessons.sorted(lambda o: o.start_datetime, reverse=True):
+            group = by_course.get(occ.course_id.id)
+            if group is None:
+                group = {'course': occ.course_id, 'lessons': []}
+                by_course[occ.course_id.id] = group
+                course_groups.append(group)
+            try:
+                local_dt = self._to_user_tz(occ.start_datetime)
+                date_str = local_dt.strftime('%a, %d %b %Y') if local_dt else ''
+                time_str = local_dt.strftime('%I:%M %p') if local_dt else ''
+            except Exception:
+                date_str = str(occ.start_datetime) if occ.start_datetime else ''
+                time_str = ''
+            minutes = 0
+            if occ.start_datetime and occ.stop_datetime:
+                minutes = int((occ.stop_datetime - occ.start_datetime).total_seconds() // 60)
+            group['lessons'].append({
+                'occ': occ, 'date_str': date_str, 'time_str': time_str, 'minutes': minutes,
+            })
+        course_groups.sort(key=lambda g: (g['course'].name or '').lower())
+
+        return request.render('tuition_management.portal_tutor_recordings', {
+            'user': request.env.user,
+            'is_tutor': True, 'is_student': False, 'is_parent': False,
+            'tutor': tutor,
+            'course_groups': course_groups,
+            'recording_days': service._recording_days(),
+            'user_tz': self._get_user_tz(),
+            'page_name': 'tutor_recordings',
+        })
+
+    @http.route(['/my/tutor/recordings/<int:occurrence_id>/watch'], type='http',
+                auth='user', website=True)
+    def portal_tutor_recording_watch(self, occurrence_id, **kw):
+        tutor = self._get_tutor()
+        service = request.env['virtual.classroom.service'].sudo()
+        occurrence = request.env['class.schedule.occurrence'].sudo().browse(occurrence_id)
+        allowed = bool(tutor) and occurrence.exists() and bool(
+            occurrence.search_count(
+                [('id', '=', occurrence.id)] + service._tutor_recording_domain(tutor), limit=1))
+        recording = False
+        message = 'Recording not available.'
+        if allowed:
+            recording, message = service.resolve_recording(occurrence)
+        if recording:
+            return request.redirect(recording.playback_url, local=False)
+        return request.redirect('/my/tutor/recordings?vc_error=%s' % url_quote_plus(message))
 
     # ──────────────────────────────────────────────
     # ATTENDANCE

@@ -4,6 +4,8 @@ import logging
 from odoo import api, fields, models
 from odoo.exceptions import UserError
 
+from .user_permission import require_permission
+
 _logger = logging.getLogger(__name__)
 
 
@@ -84,10 +86,60 @@ class VirtualClassroomMeeting(models.Model):
         readonly=True,
     )
 
+    # BBB lesson recordings. One BBB row is the course's shared room, so its
+    # recordings are the course's lessons that were auto-recorded inside the
+    # "Recording availability (days)" window. Database only — no BBB call.
+    recording_lesson_ids = fields.Many2many(
+        'class.schedule.occurrence',
+        string='Lesson Recordings',
+        compute='_compute_recording_lesson_ids',
+        groups='tuition_management.group_tuition_recording_view,base.group_system',
+    )
+    recording_lesson_count = fields.Integer(
+        string='Recorded Lessons',
+        compute='_compute_recording_lesson_ids',
+        groups='tuition_management.group_tuition_recording_view,base.group_system',
+    )
+
     _uniq_occurrence_provider = models.Constraint(
         'unique(occurrence_id, provider)',
         'A meeting already exists for this lesson and provider.',
     )
+
+    def _recording_lessons_domain(self):
+        self.ensure_one()
+        return [
+            ('course_id', '=', self.course_id.id),
+            ('recording_in_retention', '=', True),
+        ]
+
+    @api.depends('course_id', 'provider')
+    def _compute_recording_lesson_ids(self):
+        Occurrence = self.env['class.schedule.occurrence'].sudo()
+        for meeting in self:
+            lessons = Occurrence
+            if meeting.provider == 'bbb' and meeting.course_id:
+                lessons = Occurrence.search(
+                    meeting._recording_lessons_domain(), order='recording_started_at desc')
+            meeting.recording_lesson_ids = lessons
+            meeting.recording_lesson_count = len(lessons)
+
+    def action_open_lesson_recordings(self):
+        """List this BBB room's recorded lessons, with Watch Recording and
+        an editable Recording Viewers column."""
+        self.ensure_one()
+        require_permission(self.env.user, 'recording_view')
+        if self.provider != 'bbb':
+            raise UserError('Lesson recordings are only made for BigBlueButton classes.')
+        return {
+            'type': 'ir.actions.act_window',
+            'name': 'Lesson Recordings — %s' % (self.course_id.display_name or ''),
+            'res_model': 'class.schedule.occurrence',
+            'view_mode': 'list',
+            'views': [(self.env.ref('tuition_management.view_occurrence_recording_list').id, 'list')],
+            'domain': self._recording_lessons_domain(),
+            'context': {'create': False, 'delete': False},
+        }
 
     def action_retry(self):
         for meeting in self:
@@ -145,6 +197,59 @@ class VirtualClassroomMeeting(models.Model):
         service = self.env['virtual.classroom.service']
         for meeting in meetings:
             service.expire_meeting(meeting)
+
+
+class VirtualClassroomRecording(models.Model):
+    """A BigBlueButton recording of one lesson, found on demand (when someone
+    clicks Watch) — never by scanning the BBB server. The BBB server deletes
+    recordings on its own schedule, so a row is only a pointer: the playback
+    URL is checked with BBB again before anyone is sent to it, and a row BBB
+    no longer has is marked 'deleted' and hidden."""
+    _name = 'virtual.classroom.recording'
+    _description = 'Lesson Recording'
+    _order = 'start_time desc, id desc'
+
+    occurrence_id = fields.Many2one(
+        'class.schedule.occurrence',
+        string='Lesson',
+        required=True,
+        ondelete='cascade',
+        index=True,
+    )
+    course_id = fields.Many2one(
+        'course.master',
+        string='Course',
+        related='occurrence_id.course_id',
+        store=True,
+        index=True,
+    )
+    record_id = fields.Char(string='BBB Record ID', required=True, readonly=True)
+    meeting_id = fields.Char(string='BBB Meeting ID', readonly=True)
+    playback_url = fields.Char(string='Playback URL', readonly=True)
+    start_time = fields.Datetime(readonly=True)
+    end_time = fields.Datetime(readonly=True)
+    duration_minutes = fields.Integer(
+        string='Duration (min)', compute='_compute_duration_minutes')
+    state = fields.Selection([
+        ('available', 'Available'),
+        ('deleted', 'Deleted on BBB'),
+    ], default='available', required=True, readonly=True, index=True)
+    checked_at = fields.Datetime(
+        string='Last Checked', readonly=True,
+        help='When BBB last confirmed this recording exists.')
+
+    _uniq_record_id = models.Constraint(
+        'unique(record_id)',
+        'This BBB recording is already linked to a lesson.',
+    )
+
+    @api.depends('start_time', 'end_time')
+    def _compute_duration_minutes(self):
+        for rec in self:
+            if rec.start_time and rec.end_time and rec.end_time > rec.start_time:
+                rec.duration_minutes = int((rec.end_time - rec.start_time).total_seconds() // 60)
+            else:
+                rec.duration_minutes = 0
 
 
 class VirtualClassroomStartWizard(models.TransientModel):

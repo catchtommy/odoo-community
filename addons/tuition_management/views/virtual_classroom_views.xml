@@ -13,6 +13,9 @@
                 <field name="meeting_id"/>
                 <field name="zoom_host_email" optional="show"/>
                 <field name="last_sync_at"/>
+                <button name="action_open_lesson_recordings" type="object" string="Recordings"
+                        class="btn-link" icon="fa-film" invisible="provider != 'bbb'"
+                        groups="tuition_management.group_tuition_recording_view,base.group_system"/>
             </list>
         </field>
     </record>
@@ -23,11 +26,14 @@
         <field name="arch" type="xml">
             <form string="Virtual Classroom Meeting" create="false">
                 <header>
-                    <button name="action_retry" type="object" string="Retry" class="btn-primary" invisible="state not in ('failed', 'expired')"/>
+                    <button name="action_retry" type="object" string="Retry" class="btn-primary" invisible="state not in ('failed', 'expired')" groups="tuition_management.group_virtual_classroom_manager,base.group_system"/>
                     <button name="action_force_regenerate" type="object" string="Force Regenerate"
                             class="btn-secondary" invisible="provider not in ('zoom', 'google_meet')"
-                            confirm="This deletes the current Zoom/Google Meet room and creates a brand new one. Existing join/host links will stop working. Continue?"/>
-                    <button name="action_mark_cancelled" type="object" string="Mark Cancelled" class="btn-secondary" invisible="state == 'cancelled'"/>
+                            confirm="This deletes the current Zoom/Google Meet room and creates a brand new one. Existing join/host links will stop working. Continue?" groups="tuition_management.group_virtual_classroom_manager,base.group_system"/>
+                    <button name="action_mark_cancelled" type="object" string="Mark Cancelled" class="btn-secondary" invisible="state == 'cancelled'" groups="tuition_management.group_virtual_classroom_manager,base.group_system"/>
+                    <button name="action_open_lesson_recordings" type="object" string="Lesson Recordings"
+                            class="btn-secondary" icon="fa-film" invisible="provider != 'bbb'"
+                            groups="tuition_management.group_tuition_recording_view,base.group_system"/>
                     <field name="state" widget="statusbar"/>
                 </header>
                 <sheet>
@@ -57,8 +63,76 @@
                         <field name="expires_at"/>
                         <field name="error_message"/>
                     </group>
+                    <!-- BBB lesson recordings: admins / "View Lesson Recordings" only.
+                         One BBB row is the course's shared room, so this lists the
+                         course's auto-recorded lessons inside the availability window. -->
+                    <notebook invisible="provider != 'bbb'" groups="tuition_management.group_tuition_recording_view,base.group_system">
+                        <page string="Lesson Recordings" name="lesson_recordings">
+                            <field name="recording_lesson_ids" readonly="1" nolabel="1">
+                                <list create="false" delete="false" default_order="recording_started_at desc">
+                                    <field name="name" string="Lesson"/>
+                                    <field name="lesson_time_display" string="Lesson Time"/>
+                                    <field name="tutor_id" string="Teacher"/>
+                                    <field name="recording_started_at" string="Recorded"/>
+                                    <field name="recording_viewer_tutor_ids" string="Recording Viewers" widget="many2many_tags"/>
+                                    <button name="action_watch_recording" type="object" string="Watch Recording"
+                                            class="btn-link" icon="fa-film"/>
+                                    <button name="action_edit_recording_viewers" type="object" string="Edit Viewers"
+                                            class="btn-link" icon="fa-users"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
                 </sheet>
                 <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <!-- Recorded lessons of one BBB room (Settings › Virtual Meetings ›
+         Recordings): Watch Recording + editable Recording Viewers. -->
+    <record id="view_occurrence_recording_list" model="ir.ui.view">
+        <field name="name">class.schedule.occurrence.recording.list</field>
+        <field name="model">class.schedule.occurrence</field>
+        <field name="priority">100</field>
+        <field name="arch" type="xml">
+            <list string="Lesson Recordings" create="false" delete="false" editable="bottom"
+                  default_order="recording_started_at desc">
+                <field name="name" string="Lesson" readonly="1"/>
+                <field name="course_id" readonly="1" optional="hide"/>
+                <field name="lesson_time_display" string="Lesson Time" readonly="1"/>
+                <field name="tutor_id" string="Teacher" readonly="1"/>
+                <field name="recording_started_at" string="Recorded" readonly="1"/>
+                <field name="recording_viewer_tutor_ids" string="Recording Viewers" widget="many2many_tags"
+                       options="{'no_create': True}"/>
+                <button name="action_watch_recording" type="object" string="Watch Recording"
+                        class="btn-link" icon="fa-film"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_occurrence_recording_viewers_form" model="ir.ui.view">
+        <field name="name">class.schedule.occurrence.recording.viewers.form</field>
+        <field name="model">class.schedule.occurrence</field>
+        <field name="priority">100</field>
+        <field name="arch" type="xml">
+            <form string="Recording Viewers">
+                <sheet>
+                    <group>
+                        <field name="name" string="Lesson" readonly="1"/>
+                        <field name="course_id" readonly="1"/>
+                        <field name="recording_started_at" string="Recorded" readonly="1"/>
+                        <field name="recording_viewer_tutor_ids" string="Recording Viewers" widget="many2many_tags"
+                               options="{'no_create': True}"/>
+                    </group>
+                    <div class="text-muted">
+                        Only these tutors can watch this lesson's recording, on the Recordings page of the tutor portal.
+                    </div>
+                </sheet>
+                <footer>
+                    <button string="Save" type="object" name="action_save_recording_viewers" class="btn-primary"/>
+                    <button string="Cancel" class="btn-secondary" special="cancel"/>
+                </footer>
             </form>
         </field>
     </record>

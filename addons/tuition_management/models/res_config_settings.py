@@ -32,6 +32,14 @@ class ResConfigSettings(models.TransientModel):
         string='Secret',
         config_parameter='tuition_management.bbb_secret',
     )
+    vc_bbb_recording_days = fields.Integer(
+        string='Recording availability (days)',
+        config_parameter='tuition_management.bbb_recording_days',
+        default=30,
+        help='Lessons recorded within this many days are listed (backend and the '
+             'tutor portal Recordings page). Older ones are hidden. Match your BBB '
+             "server's recording cleanup.",
+    )
     vc_google_service_account_email = fields.Char(
         string='Service Account Email',
         config_parameter='tuition_management.google_service_account_email',

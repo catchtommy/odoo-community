@@ -9,7 +9,7 @@ from odoo.exceptions import AccessError, UserError, ValidationError
 from datetime import datetime, time, timedelta
 import pytz
 from .tz_utils import get_tz_selection, DEFAULT_TIMEZONE, COMMON_TIMEZONES, format_local_dt, tz_abbr
-from .user_permission import user_has_permission
+from .user_permission import user_has_permission, require_permission
 
 
 class ClassSchedule(models.Model):
@@ -1102,6 +1102,36 @@ class ClassScheduleOccurrence(models.Model):
         string='Meeting State',
         readonly=True,
     )
+    # ── BBB lesson recordings ──────────────────────────────────────────────
+    # Set when the lesson is started in BigBlueButton: the room is created
+    # with autoStartRecording, so this is when "auto-recording started".
+    # Lessons started before recording was turned on, or in Zoom/Meet, never
+    # get it. Written once, so restarting the room doesn't move it.
+    bbb_record_meeting_id = fields.Char(
+        string='BBB Recording Meeting ID', readonly=True, copy=False,
+        groups='tuition_management.group_tuition_recording_view,base.group_system')
+    recording_started_at = fields.Datetime(
+        string='Recorded', readonly=True, copy=False, index=True,
+        help='When this lesson was first started in BigBlueButton, with automatic recording.')
+    recording_ids = fields.One2many(
+        'virtual.classroom.recording', 'occurrence_id', string='Recordings',
+        groups='tuition_management.group_tuition_recording_view,base.group_system')
+    recording_viewer_tutor_ids = fields.Many2many(
+        'tutor.profile',
+        'class_occurrence_recording_viewer_rel',
+        'occurrence_id', 'tutor_id',
+        string='Recording Viewers',
+        domain=[('status', '=', 'active')],
+        copy=False,
+        groups='tuition_management.group_tuition_recording_view,base.group_system',
+        help='Tutors who can watch this lesson\'s recording in the tutor portal. '
+             'Being the lesson\'s or course\'s tutor gives no access by itself.')
+    recording_in_retention = fields.Boolean(
+        string='Recording Available',
+        compute='_compute_recording_in_retention',
+        search='_search_recording_in_retention',
+        help='Auto-recording was started and the lesson is within the '
+             '"Recording availability (days)" window.')
 
     @api.depends('attendance_ids.student_id')
     def _compute_attendance_student_ids(self):
@@ -1241,7 +1271,68 @@ class ClassScheduleOccurrence(models.Model):
         'has_technical_issues': 'Technical Issues',
         'technical_issue_type': 'Technical Issue Type',
         'technical_issue_details': 'Technical Issue Details',
+        'recording_viewer_tutor_ids': 'Recording Viewers',
     }
+
+    @api.depends('recording_started_at')
+    def _compute_recording_in_retention(self):
+        cutoff = self.env['virtual.classroom.service']._recording_cutoff()
+        for rec in self:
+            rec.recording_in_retention = bool(
+                rec.recording_started_at and rec.recording_started_at >= cutoff)
+
+    def _search_recording_in_retention(self, operator, value):
+        if operator not in ('=', '!=') or not isinstance(value, bool):
+            raise UserError('Unsupported search on Recording Available.')
+        cutoff = self.env['virtual.classroom.service']._recording_cutoff()
+        in_window = [('recording_started_at', '!=', False), ('recording_started_at', '>=', cutoff)]
+        if (operator == '=') == value:
+            return in_window
+        return ['|', ('recording_started_at', '=', False), ('recording_started_at', '<', cutoff)]
+
+    def action_watch_recording(self):
+        """Backend Watch: re-check the recording with BBB now (one narrow
+        call about this lesson) and open it, or say it isn't available —
+        never hand out a stored link that BBB may already have deleted."""
+        self.ensure_one()
+        require_permission(self.env.user, 'recording_view')
+        recording, message = self.env['virtual.classroom.service'].resolve_recording(self)
+        if recording:
+            return {
+                'type': 'ir.actions.act_url',
+                'url': recording.playback_url,
+                'target': 'new',
+            }
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': 'Lesson Recording',
+                'message': message,
+                'type': 'warning',
+                'sticky': False,
+            },
+        }
+
+    def action_edit_recording_viewers(self):
+        """Small dialog to choose which tutors may watch this lesson's
+        recording (opened from Settings › Virtual Meetings)."""
+        self.ensure_one()
+        require_permission(self.env.user, 'recording_view')
+        return {
+            'type': 'ir.actions.act_window',
+            'name': 'Recording Viewers — %s' % self.display_name,
+            'res_model': 'class.schedule.occurrence',
+            'res_id': self.id,
+            'view_mode': 'form',
+            'views': [(self.env.ref('tuition_management.view_occurrence_recording_viewers_form').id, 'form')],
+            'target': 'new',
+        }
+
+    def action_save_recording_viewers(self):
+        # The dialog saves the record (permission-checked in write) before
+        # calling this; just close it.
+        return {'type': 'ir.actions.act_window_close'}
 
     def _get_selection_label(self, field_name, value):
         if value is False or value is None:
@@ -1276,11 +1367,18 @@ class ClassScheduleOccurrence(models.Model):
             return local_dt.strftime('%d %b %Y %H:%M') + ' (%s)' % tz_name
         if field.type == 'boolean':
             return 'Yes' if value else 'No'
+        if field.type in ('many2many', 'one2many', 'many2one'):
+            return ', '.join(value.mapped('display_name')) or '—'
         if field.type == 'text' and value:
             return (value[:80] + '…') if len(value) > 80 else value
         return str(value) if value else '—'
 
     def write(self, vals):
+        if 'recording_viewer_tutor_ids' in vals:
+            # Field groups already hide it from everyone else; this also
+            # covers sudo/RPC paths that would skip them. user_has_permission
+            # lets base.group_system through.
+            require_permission(self.env.user, 'recording_view')
         if vals.get('lesson_status') == 'cancelled':
             # Dedicated "Cancel Lesson" permission (distinct from "Cancel
             # Courses", which governs cancelling a whole course.master

@@ -7,6 +7,7 @@ from odoo import fields, models
 from odoo.exceptions import AccessError, UserError
 
 from ..providers import PROVIDERS
+from ..providers.bbb import BBBRecordingLookupError
 
 _logger = logging.getLogger(__name__)
 
@@ -15,6 +16,16 @@ _logger = logging.getLogger(__name__)
 # exploited indefinitely. BigBlueButton intentionally reuses one persistent
 # link per course and is not subject to this.
 EXPIRY_GRACE_MINUTES = 30
+
+# Lesson recordings (BigBlueButton only).
+RECORDING_DAYS_DEFAULT = 30
+# A recording BBB confirmed this recently isn't asked about again, so
+# repeated clicks don't each hit BBB.
+RECORDING_RECHECK_MINUTES = 5
+RECORDING_NOT_AVAILABLE = 'Recording not available.'
+# A recording starts shortly after Odoo notes the lesson's start (BBB times
+# it from room creation); allow for clock skew between the two servers.
+RECORDING_START_MARGIN_MINUTES = 10
 
 
 class VirtualClassroomService(models.AbstractModel):
@@ -172,7 +183,15 @@ class VirtualClassroomService(models.AbstractModel):
             vals.update({'state': 'ready', 'last_sync_at': fields.Datetime.now()})
             meeting.write(vals)
             # Link meeting to occurrence; provider is resolved from course, not stored on occurrence
-            occurrence.sudo().write({'virtual_meeting_id': meeting.id})
+            occurrence_vals = {'virtual_meeting_id': meeting.id}
+            if provider_code == 'bbb':
+                # BBB rooms are created with autoStartRecording: remember the
+                # room this lesson ran in (so its recording can be looked up
+                # later) and when recording first started.
+                occurrence_vals['bbb_record_meeting_id'] = vals.get('meeting_id') or meeting.meeting_id
+                if not occurrence.recording_started_at:
+                    occurrence_vals['recording_started_at'] = fields.Datetime.now()
+            occurrence.sudo().write(occurrence_vals)
         except Exception as exc:
             meeting.write({
                 'state': 'failed',
@@ -272,3 +291,142 @@ class VirtualClassroomService(models.AbstractModel):
         meeting = self._ensure_meeting(occurrence, provider_code)
         display_name = student.name or self.env.user.name
         return self._provider(meeting.provider).get_attendee_url(meeting, display_name)
+
+    # ── Lesson recordings (BigBlueButton) ──────────────────────────────────
+
+    def _recording_days(self):
+        value = self.env['ir.config_parameter'].sudo().get_param(
+            'tuition_management.bbb_recording_days')
+        try:
+            days = int(value)
+        except (TypeError, ValueError):
+            days = 0
+        return days if days > 0 else RECORDING_DAYS_DEFAULT
+
+    def _recording_cutoff(self):
+        """Lessons whose auto-recording started before this are outside the
+        "Recording availability (days)" window: hidden, and never asked
+        about on BBB."""
+        return fields.Datetime.now() - timedelta(days=self._recording_days())
+
+    def _tutor_recording_domain(self, tutor):
+        """Lessons a tutor may watch: assigned to them, auto-recording
+        started, inside the window, and not known to be deleted on BBB.
+        Database only — no BBB call."""
+        return [
+            ('recording_viewer_tutor_ids', 'in', tutor.id),
+            ('recording_started_at', '!=', False),
+            ('recording_started_at', '>=', self._recording_cutoff()),
+            '|',
+            ('recording_ids', '=', False),
+            ('recording_ids.state', '=', 'available'),
+        ]
+
+    def tutor_recording_lessons(self, tutor, limit=None):
+        if not tutor:
+            return self.env['class.schedule.occurrence']
+        return self.env['class.schedule.occurrence'].sudo().search(
+            self._tutor_recording_domain(tutor),
+            order='recording_started_at desc', limit=limit)
+
+    def _recording_belongs_to(self, info, occurrence):
+        """Whether a recording found in the lesson's room is this lesson's.
+        Uses the lesson metadata when the BBB server kept it; otherwise (BBB
+        3.x drops custom metadata) its start time: at or after this lesson
+        was started, and before any later lesson started in the same room
+        (a closed room's ID is reused by the next lesson)."""
+        if info.get('occurrence_id'):
+            return info['occurrence_id'] == occurrence.id
+        start = info.get('start_time')
+        started = occurrence.recording_started_at
+        if not start or not started:
+            return False
+        margin = timedelta(minutes=RECORDING_START_MARGIN_MINUTES)
+        if start < started - margin:
+            return False
+        later = self.env['class.schedule.occurrence'].sudo().search_count([
+            ('id', '!=', occurrence.id),
+            ('bbb_record_meeting_id', '=', occurrence.bbb_record_meeting_id),
+            ('recording_started_at', '>', started),
+            # The next lesson's own recording starts as it is started, so
+            # only a small allowance for clock skew here.
+            ('recording_started_at', '<=', start + timedelta(minutes=2)),
+        ], limit=1)
+        return not later
+
+    def portal_user_has_recordings(self):
+        """Whether the logged-in tutor has any lesson recording shared with
+        them inside the window — decides if the portal shows the Recordings
+        tab. One indexed count, no BBB call."""
+        tutor = self.env['tutor.profile'].sudo().search([
+            ('partner_id', '=', self.env.user.partner_id.id),
+        ], limit=1)
+        return bool(tutor) and bool(self.tutor_recording_lessons(tutor, limit=1))
+
+    def resolve_recording(self, occurrence):
+        """Return (recording, message) for one lesson, asking BBB only about
+        this lesson (at most a couple of narrow calls), so a stale link is
+        never handed out:
+
+        - outside the window, or never auto-recorded: not available, no call;
+        - a known recording confirmed within RECORDING_RECHECK_MINUTES: use it;
+        - a known recording: re-check it by recordID; if BBB no longer has
+          it, mark it deleted and try the next one;
+        - none known yet: look the lesson up (meetingID + lesson metadata)
+          and store what BBB returns;
+        - all known recordings deleted: not available, no call;
+        - BBB unreachable or erroring: not available, nothing is marked
+          deleted.
+        """
+        occurrence.ensure_one()
+        occurrence = occurrence.sudo()
+        Recording = self.env['virtual.classroom.recording'].sudo()
+        if not occurrence.recording_started_at or occurrence.recording_started_at < self._recording_cutoff():
+            return Recording, RECORDING_NOT_AVAILABLE
+
+        known = occurrence.recording_ids
+        available = known.filtered(lambda r: r.state == 'available')
+        if known and not available:
+            return Recording, RECORDING_NOT_AVAILABLE
+
+        provider = self._provider('bbb')
+        now = fields.Datetime.now()
+        try:
+            for recording in available.sorted(lambda r: (r.start_time or r.create_date), reverse=True):
+                if recording.checked_at and recording.checked_at >= now - timedelta(minutes=RECORDING_RECHECK_MINUTES):
+                    return recording, False
+                info = provider.get_recording(recording.record_id)
+                if info:
+                    recording.write({'playback_url': info['playback_url'], 'checked_at': now})
+                    return recording, False
+                recording.write({'state': 'deleted'})
+            if available:
+                return Recording, RECORDING_NOT_AVAILABLE
+
+            found = provider.find_recordings(occurrence.bbb_record_meeting_id, occurrence.id)
+        except BBBRecordingLookupError:
+            return Recording, RECORDING_NOT_AVAILABLE
+
+        found = [info for info in found if self._recording_belongs_to(info, occurrence)]
+        latest = Recording
+        for info in sorted(found, key=lambda i: i['start_time'] or now, reverse=True):
+            existing = Recording.search([('record_id', '=', info['record_id'])], limit=1)
+            vals = {
+                'meeting_id': info['meeting_id'],
+                'playback_url': info['playback_url'],
+                'start_time': info['start_time'],
+                'end_time': info['end_time'],
+                'checked_at': now,
+                'state': 'available',
+            }
+            if existing:
+                if existing.occurrence_id != occurrence:
+                    continue
+                existing.write(vals)
+                rec = existing
+            else:
+                rec = Recording.create(dict(vals, occurrence_id=occurrence.id, record_id=info['record_id']))
+            latest = latest or rec
+        if latest:
+            return latest, False
+        return Recording, RECORDING_NOT_AVAILABLE

@@ -108,6 +108,14 @@
                                    t-attf-class="tm-nav-item #{_page == 'tutor_progress' and 'active' or ''}">
                                     Progress
                                 </a>
+                                <!-- Only tutors a coordinator shared a lesson recording
+                                     with (inside the availability window) see this. -->
+                                <t t-if="request.env['virtual.classroom.service'].sudo().portal_user_has_recordings()">
+                                    <a href="/my/tutor/recordings"
+                                       t-attf-class="tm-nav-item #{_page == 'tutor_recordings' and 'active' or ''}">
+                                        Recordings
+                                    </a>
+                                </t>
                                 <a href="/my/tutor/payments"
                                    t-attf-class="tm-nav-item #{_page == 'tutor_payments' and 'active' or ''}">
                                     Payments

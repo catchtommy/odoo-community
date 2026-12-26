@@ -6,6 +6,7 @@ from odoo import http
 from odoo.exceptions import AccessError, UserError
 from odoo.http import request
 
+from ..providers.bbb import normalize_server_url
 from .portal_mixin import PortalMixin
 
 
@@ -23,7 +24,7 @@ class VirtualClassroomPortal(http.Controller, PortalMixin):
         server_url = request.env['ir.config_parameter'].sudo().get_param(
             'tuition_management.bbb_server_url'
         )
-        server_url = (server_url or '').rstrip('/')
+        server_url = normalize_server_url(server_url)
         parsed_url = urlparse(server_url)
         if parsed_url.scheme not in ('http', 'https') or not parsed_url.netloc:
             return request.not_found()

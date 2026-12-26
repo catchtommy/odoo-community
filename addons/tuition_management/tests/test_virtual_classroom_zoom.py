@@ -206,6 +206,7 @@ class TestVirtualClassroomZoom(TransactionCase):
 
     def _bbb_side_effect(self, calls, info=None, end_ok=True):
         """Fake BBB API. `info` is (duration, participants, forcibly_ended)
+        or (duration, participants, forcibly_ended, occurrence_id metadata)
         for getMeetingInfo, or None for notFound."""
         def _side_effect(url, **kwargs):
             action = url.split('/bigbluebutton/api/')[1].split('?')[0]
@@ -215,10 +216,13 @@ class TestVirtualClassroomZoom(TransactionCase):
                     return _response(200, text=(
                         '<response><returncode>FAILED</returncode>'
                         '<messageKey>notFound</messageKey></response>'))
+                metadata = ''
+                if len(info) > 3:
+                    metadata = '<metadata><tuition_occurrence_id>%s</tuition_occurrence_id></metadata>' % info[3]
                 return _response(200, text=(
                     '<response><returncode>SUCCESS</returncode><duration>%s</duration>'
                     '<participantCount>%s</participantCount>'
-                    '<hasBeenForciblyEnded>%s</hasBeenForciblyEnded></response>' % info))
+                    '<hasBeenForciblyEnded>%s</hasBeenForciblyEnded>%s</response>' % (info[:3] + (metadata,))))
             if action == 'end' and not end_ok:
                 return _response(200, text='<response><returncode>FAILED</returncode></response>')
             return _response(200, text='<response><returncode>SUCCESS</returncode></response>')
@@ -254,6 +258,15 @@ class TestVirtualClassroomZoom(TransactionCase):
         meeting, calls = self._bbb_calls(lambda: self.service.start_meeting(occ, 'bbb'), **kwargs)
         return meeting, [action for action, _url in calls], calls[-1][1]
 
+    def test_bbb_server_url_with_api_path_is_not_doubled(self):
+        for saved in ('https://bbb.example.com', 'https://bbb.example.com/',
+                      'https://bbb.example.com/bigbluebutton', 'https://bbb.example.com/bigbluebutton/',
+                      'https://bbb.example.com/bigbluebutton/api', 'https://bbb.example.com/bigbluebutton/api/'):
+            self.env['ir.config_parameter'].sudo().set_param('tuition_management.bbb_server_url', saved)
+            self.env['ir.config_parameter'].sudo().set_param('tuition_management.bbb_secret', 'secret')
+            _meeting, _actions, create_url = self._start_bbb(self.make_occurrence('Lesson %s' % saved))
+            self.assertTrue(create_url.startswith('https://bbb.example.com/bigbluebutton/api/create?'), create_url)
+
     def test_bbb_room_limit_is_lesson_length_plus_one_hour(self):
         self._setup_bbb()
         occ = self.make_occurrence('Lesson A')  # 60-minute lesson
@@ -288,9 +301,42 @@ class TestVirtualClassroomZoom(TransactionCase):
         self._setup_bbb()
         occ = self.make_occurrence('Lesson A')
         self._existing_bbb_meeting(occ)
+        meeting, actions, _url = self._start_bbb(occ, info=('120', '0', 'false', occ.id))
+        self.assertEqual(actions, ['getMeetingInfo', 'create'])
+        self.assertEqual(meeting.meeting_id, 'tuition-occ-%s' % occ.id)
+
+    def test_bbb_empty_room_reused_when_server_drops_metadata(self):
+        # BBB 3.x keeps no custom metadata: the lesson the room was created
+        # for is taken from what Odoo stored when creating it.
+        self._setup_bbb()
+        occ = self.make_occurrence('Lesson A')
+        room = self._existing_bbb_meeting(occ)
+        room.provider_payload = dict(room.provider_payload, occurrenceId=occ.id)
         meeting, actions, _url = self._start_bbb(occ, info=('120', '0', 'false'))
         self.assertEqual(actions, ['getMeetingInfo', 'create'])
         self.assertEqual(meeting.meeting_id, 'tuition-occ-%s' % occ.id)
+        self.assertEqual(meeting.provider_payload['occurrenceId'], occ.id)
+
+    def test_bbb_empty_room_of_another_lesson_is_replaced(self):
+        # Same time limit, but the room was created for (and records under)
+        # another lesson: this lesson gets its own room and recording.
+        self._setup_bbb()
+        occ_a = self.make_occurrence('Lesson A')
+        self._existing_bbb_meeting(occ_a)
+        occ_b = self.make_occurrence('Lesson B')
+        meeting, actions, _url = self._start_bbb(occ_b, info=('120', '0', 'false', occ_a.id))
+        self.assertEqual(actions, ['getMeetingInfo', 'end', 'create'])
+        self.assertNotEqual(meeting.meeting_id, 'tuition-occ-%s' % occ_a.id)
+
+    def test_bbb_empty_room_without_metadata_is_replaced(self):
+        # A room opened before recording was turned on isn't recording, so
+        # it's replaced rather than reused.
+        self._setup_bbb()
+        occ = self.make_occurrence('Lesson A')
+        self._existing_bbb_meeting(occ)
+        meeting, actions, _url = self._start_bbb(occ, info=('120', '0', 'false'))
+        self.assertEqual(actions, ['getMeetingInfo', 'end', 'create'])
+        self.assertNotEqual(meeting.meeting_id, 'tuition-occ-%s' % occ.id)
 
     def test_bbb_room_in_use_is_never_reset(self):
         # e.g. the tutor rejoining after a dropped connection.

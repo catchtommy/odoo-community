@@ -1977,6 +1977,53 @@
     </t>
 </template>
 
+<!-- ═══════════════════════════════════════════════ -->
+<!-- TUTOR: RECORDINGS (BigBlueButton)               -->
+<!-- Only lessons a coordinator assigned to this     -->
+<!-- tutor, inside the availability window. Watch    -->
+<!-- re-checks the recording with BBB before opening.-->
+<!-- ═══════════════════════════════════════════════ -->
+<template id="portal_tutor_recordings" name="Tutor: Recordings">
+    <t t-call="tuition_management.portal_sidebar_layout">
+        <t t-set="page_name">tutor_recordings</t>
+
+        <div class="tm-page-header">
+            <h5><i class="fa fa-film"/> Lesson Recordings</h5>
+        </div>
+
+        <p style="color:#666;font-size:13px;margin-bottom:16px;">
+            Recordings shared with you. Recordings are available for <t t-esc="recording_days"/> days.
+            <span class="tm-badge" style="background:#e8f4fd;color:#1565c0;font-size:11px;border-radius:6px;padding:2px 8px;margin-left:6px;">
+                <i class="fa fa-clock-o"/> <t t-esc="user_tz"/>
+            </span>
+        </p>
+
+        <t t-foreach="course_groups" t-as="group">
+            <div class="tm-card" style="margin-bottom:16px;">
+                <div class="tm-card-header">
+                    <div class="tm-card-title"><i class="fa fa-book"/> <t t-esc="group['course'].name"/></div>
+                </div>
+                <table class="tm-table">
+                    <thead><tr><th>Date</th><th>Time</th><th>Length</th><th></th></tr></thead>
+                    <tbody>
+                        <t t-foreach="group['lessons']" t-as="ld">
+                            <tr>
+                                <td class="fw-bold" style="white-space:nowrap;"><t t-esc="ld['date_str']"/></td>
+                                <td><t t-esc="ld['time_str']"/></td>
+                                <td><t t-if="ld['minutes']"><t t-esc="ld['minutes']"/> min</t></td>
+                                <td style="text-align:right;">
+                                    <a t-attf-href="/my/tutor/recordings/#{ld['occ'].id}/watch" target="_blank"
+                                       class="tm-btn tm-btn-primary tm-btn-sm"><i class="fa fa-play"/> Watch</a>
+                                </td>
+                            </tr>
+                        </t>
+                    </tbody>
+                </table>
+            </div>
+        </t>
+    </t>
+</template>
+
 <!-- ── TUTOR: Preview attachment (view-only annotator) ── -->
 <!-- ═══════════════════════════════════════════════ -->
 <!-- TUTOR: NEW ASSIGNMENT FORM                       -->

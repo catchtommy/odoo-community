@@ -2,6 +2,8 @@
 import hashlib
 import logging
 import time
+from datetime import datetime, timezone
+
 import requests
 import xml.etree.ElementTree as ET
 from urllib.parse import urlencode
@@ -17,12 +19,44 @@ _logger = logging.getLogger(__name__)
 # lesson that overruns isn't cut off.
 BBB_EXTRA_MINUTES = 60
 
+# Metadata stored on each BBB room (and copied by BBB onto its recordings), so
+# a recording can be traced back to the lesson it was made for. BBB lowercases
+# metadata names, so these are kept lowercase.
+META_OCCURRENCE = 'tuition_occurrence_id'
+META_COURSE = 'tuition_course_id'
+
+
+def normalize_server_url(url):
+    """The BBB server's base URL, whichever form it was saved in: the plain
+    host, or with /bigbluebutton or /bigbluebutton/api on the end (the form
+    `bbb-conf --secret` prints). The API path is always added back by the
+    caller, so leaving it here would double it."""
+    url = (url or '').strip().rstrip('/')
+    for suffix in ('/bigbluebutton/api', '/bigbluebutton'):
+        if url.lower().endswith(suffix):
+            url = url[:-len(suffix)].rstrip('/')
+            break
+    return url
+
+
+def _to_int(value):
+    try:
+        return int((value or '').strip())
+    except ValueError:
+        return False
+
+
+class BBBRecordingLookupError(Exception):
+    """BBB couldn't be asked about a recording (unreachable, bad reply, API
+    error). Never means "the recording is gone": callers must not treat it
+    as a deletion."""
+
 
 class BBBProvider(VirtualClassroomProvider):
     code = 'bbb'
 
     def _api_url(self, action, params):
-        server_url = (self._param('bbb_server_url') or '').rstrip('/')
+        server_url = normalize_server_url(self._param('bbb_server_url'))
         secret = self._param('bbb_secret')
         self._require_config({'Server URL': server_url, 'Secret': secret}, 'BigBlueButton')
         parsed_url = urlparse(server_url)
@@ -62,7 +96,7 @@ class BBBProvider(VirtualClassroomProvider):
         moderator_password = 'mod-%s' % meeting.occurrence_id.id
         attendee_password = 'att-%s' % meeting.occurrence_id.id
         duration = self._room_duration(occurrence)
-        meeting_id = self._resolve_meeting_id(meeting, moderator_password, duration)
+        meeting_id = self._resolve_meeting_id(meeting, moderator_password, duration, occurrence)
 
         try:
             response = requests.get(self._api_url('create', {
@@ -71,6 +105,13 @@ class BBBProvider(VirtualClassroomProvider):
                 'moderatorPW': moderator_password,
                 'attendeePW': attendee_password,
                 'duration': duration,
+                # Every BBB lesson is recorded from the moment the room
+                # opens; the tutor can't pause or stop it.
+                'record': 'true',
+                'autoStartRecording': 'true',
+                'allowStartStopRecording': 'false',
+                'meta_%s' % META_OCCURRENCE: occurrence.id,
+                'meta_%s' % META_COURSE: occurrence.course_id.id,
             }), timeout=20)
         except requests.exceptions.RequestException as exc:
             # A network-level failure (timeout, connection refused, DNS,
@@ -101,6 +142,10 @@ class BBBProvider(VirtualClassroomProvider):
                 'meetingID': meeting_id,
                 'moderatorPW': moderator_password,
                 'attendeePW': attendee_password,
+                # The lesson the live room was created for. Kept on our side
+                # because some BBB servers (e.g. 3.x) don't keep custom
+                # meta_ parameters on the room or its recordings.
+                'occurrenceId': occurrence.id,
             },
         }
 
@@ -133,27 +178,31 @@ class BBBProvider(VirtualClassroomProvider):
             return True
         return self._end_meeting(meeting_id, password)
 
-    def _resolve_meeting_id(self, meeting, moderator_password, duration):
+    def _resolve_meeting_id(self, meeting, moderator_password, duration, occurrence=None):
         """Return the meetingID to create the course room under.
 
         The course room is reused across lessons, and BBB's create call
         returns a room that already exists under that ID unchanged: with the
-        time limit (and start time) of the lesson it was created for, and even
-        if it was forcibly ended (joins then fail until BBB forgets it). So
-        the live room is checked on every Start:
+        time limit (and start time), recording settings and metadata of the
+        lesson it was created for, and even if it was forcibly ended (joins
+        then fail until BBB forgets it). So the live room is checked on every
+        Start:
 
         - new room (none stored, e.g. after Reset Virtual Classroom): new ID;
         - not on the server (closed normally): reuse the ID;
         - forcibly ended but still held by BBB: new ID;
         - people in it: reuse it, so a lesson in progress is never cut short
           (e.g. the tutor rejoining after a dropped connection);
-        - empty, already set up for this lesson's time limit: reuse it;
-        - empty, set up for another lesson: end it and use a new ID; if
-          ending fails, reuse it so the class isn't split across two rooms;
+        - empty, created for this same lesson with this time limit: reuse it;
+        - empty, created for another lesson (or before rooms were recorded,
+          so with no lesson metadata): end it and use a new ID, so this
+          lesson gets its own recording; if ending fails, reuse it so the
+          class isn't split across two rooms;
         - can't be checked: reuse the ID (change nothing).
 
         A new ID is time-stamped, so it can never be one BBB just ended.
         """
+        occurrence = occurrence or meeting.occurrence_id
         fresh_id = 'tuition-occ-%s-%s' % (meeting.occurrence_id.id, int(time.time()))
         meeting_id = meeting.meeting_id
         if not meeting_id:
@@ -165,17 +214,19 @@ class BBBProvider(VirtualClassroomProvider):
             return fresh_id
         if info['participants']:
             return meeting_id
-        if info['duration'] == duration:
-            return meeting_id
         payload = meeting.provider_payload or {}
+        room_occurrence = info['occurrence_id'] or payload.get('occurrenceId')
+        if info['duration'] == duration and room_occurrence == occurrence.id:
+            return meeting_id
         if self._end_meeting(meeting_id, payload.get('moderatorPW') or moderator_password):
             return fresh_id
         _logger.warning('Could not end BBB room %s to set it up for a new lesson; keeping it.', meeting_id)
         return meeting_id
 
     def _live_meeting_info(self, meeting_id):
-        """{'exists', 'ended', 'duration', 'participants'} for the room under
-        meeting_id on the BBB server, or None if it couldn't be checked."""
+        """{'exists', 'ended', 'duration', 'participants', 'occurrence_id'}
+        for the room under meeting_id on the BBB server, or None if it
+        couldn't be checked."""
         try:
             response = requests.get(self._api_url('getMeetingInfo', {
                 'meetingID': meeting_id,
@@ -186,7 +237,8 @@ class BBBProvider(VirtualClassroomProvider):
             return None
         if root.findtext('returncode') != 'SUCCESS':
             if root.findtext('messageKey') == 'notFound':
-                return {'exists': False, 'ended': False, 'duration': 0, 'participants': 0}
+                return {'exists': False, 'ended': False, 'duration': 0,
+                        'participants': 0, 'occurrence_id': False}
             _logger.warning('BBB getMeetingInfo for %s returned %s', meeting_id,
                             root.findtext('message') or root.findtext('messageKey'))
             return None
@@ -201,6 +253,83 @@ class BBBProvider(VirtualClassroomProvider):
             'ended': (root.findtext('hasBeenForciblyEnded') or '').strip().lower() == 'true',
             'duration': _int('duration'),
             'participants': _int('participantCount'),
+            'occurrence_id': _to_int(root.findtext('metadata/%s' % META_OCCURRENCE)),
+        }
+
+    # ── Recordings ────────────────────────────────────────────────────────
+    # Always narrow lookups — one lesson or one recording per call — never a
+    # scan of the server's recordings, so BBB isn't loaded by Odoo.
+
+    def find_recordings(self, meeting_id, occurrence_id):
+        """Published recordings made in one room (meetingID). The lesson's
+        metadata filter is sent too, but some BBB servers ignore it and don't
+        keep custom metadata at all, so the caller decides which of these
+        belong to the lesson. Raises BBBRecordingLookupError if BBB can't be
+        asked."""
+        if not meeting_id:
+            return []
+        recordings = self._get_recordings({
+            'meetingID': meeting_id,
+            'meta_%s' % META_OCCURRENCE: occurrence_id,
+            'state': 'published',
+        })
+        return [rec for rec in recordings
+                if rec['meeting_id'] == meeting_id and rec['published'] and rec['playback_url']]
+
+    def get_recording(self, record_id):
+        """The recording under record_id, or None if BBB doesn't have it (any
+        more) or it is no longer published. Raises BBBRecordingLookupError if
+        BBB can't be asked — that is not the same as the recording being
+        gone."""
+        if not record_id:
+            return None
+        for rec in self._get_recordings({'recordID': record_id}):
+            if rec['record_id'] == record_id and rec['published'] and rec['playback_url']:
+                return rec
+        return None
+
+    def _get_recordings(self, params):
+        try:
+            url = self._api_url('getRecordings', params)
+        except UserError as exc:
+            raise BBBRecordingLookupError(str(exc))
+        try:
+            response = requests.get(url, timeout=10)
+            root = ET.fromstring(response.text)
+        except (requests.exceptions.RequestException, ET.ParseError) as exc:
+            _logger.warning('BBB getRecordings failed (%s): %s', params, exc)
+            raise BBBRecordingLookupError(str(exc))
+        if root.findtext('returncode') != 'SUCCESS':
+            message = root.findtext('message') or root.findtext('messageKey') or response.text[:300]
+            _logger.warning('BBB getRecordings (%s) returned %s', params, message)
+            raise BBBRecordingLookupError(message)
+        return [self._parse_recording(node) for node in root.findall('recordings/recording')]
+
+    @staticmethod
+    def _parse_recording(node):
+        def _ms_to_dt(value):
+            try:
+                return datetime.fromtimestamp(int(value) / 1000.0, tz=timezone.utc).replace(tzinfo=None)
+            except (TypeError, ValueError):
+                return False
+
+        playback_url = False
+        formats = node.findall('playback/format')
+        # BBB's own player ('presentation') first, then whatever else exists.
+        for fmt in sorted(formats, key=lambda f: (f.findtext('type') or '') != 'presentation'):
+            url = (fmt.findtext('url') or '').strip()
+            if url:
+                playback_url = url
+                break
+        published = node.findtext('published')
+        return {
+            'record_id': (node.findtext('recordID') or '').strip(),
+            'meeting_id': (node.findtext('meetingID') or '').strip(),
+            'occurrence_id': _to_int(node.findtext('metadata/%s' % META_OCCURRENCE)),
+            'published': published is None or published.strip().lower() == 'true',
+            'start_time': _ms_to_dt(node.findtext('startTime')),
+            'end_time': _ms_to_dt(node.findtext('endTime')),
+            'playback_url': playback_url,
         }
 
     def _end_meeting(self, meeting_id, password):

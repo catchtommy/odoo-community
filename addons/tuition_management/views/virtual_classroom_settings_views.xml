@@ -25,6 +25,12 @@
                                 <field name="vc_bbb_secret" password="True" placeholder="Secret"/>
                             </div>
                         </setting>
+                        <setting string="Lesson Recordings"
+                                 help="Every lesson started in BigBlueButton is recorded automatically. Lessons recorded within this many days are listed; older ones are hidden. Set it to match your BBB server's recording cleanup.">
+                            <div class="content-group">
+                                <field name="vc_bbb_recording_days"/> days
+                            </div>
+                        </setting>
                     </block>
                     <block title="Google Meet" name="tuition_google_meet_settings">
                         <setting string="Google Workspace Service Account"
