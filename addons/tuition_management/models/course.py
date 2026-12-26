@@ -44,7 +44,8 @@ class CourseMaster(models.Model):
         string='Category',
         store=True,
     )
-    tutor_id = fields.Many2one('tutor.profile', string='Primary Tutor', tracking=True)
+    tutor_id = fields.Many2one('tutor.profile', string='Primary Tutor', tracking=True,
+                               domain="[('status', '=', 'active')]")
     tutor_ids = fields.Many2many(
         'tutor.profile',
         'course_master_tutor_rel',
@@ -79,7 +80,7 @@ class CourseMaster(models.Model):
         tutor_model = self.env['tutor.profile']
         for rec in self:
             if rec.subject_id:
-                domain = [('subject_ids', 'in', rec.subject_id.ids)]
+                domain = [('status', '=', 'active'), ('subject_ids', 'in', rec.subject_id.ids)]
                 if rec.grade_id:
                     # Include tutors who match the grade OR have no grades set (teach all grades)
                     domain += ['|', ('grade_ids', 'in', rec.grade_id.ids), ('grade_ids', '=', False)]

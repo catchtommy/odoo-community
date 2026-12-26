@@ -924,7 +924,8 @@ class DemoSession(models.Model):
 
     course_id = fields.Many2one('course.master', string='Course', required=True, ondelete='cascade')
     subject_id = fields.Many2one('subject.master', string='Subject')
-    tutor_id = fields.Many2one('tutor.profile', string='Tutor', required=True)
+    tutor_id = fields.Many2one('tutor.profile', string='Tutor', required=True,
+                               domain="[('status', '=', 'active')]")
 
     @api.onchange('course_id')
     def _onchange_course_id(self):
@@ -1015,7 +1016,7 @@ class DemoSession(models.Model):
     def _compute_available_tutors(self):
         for rec in self:
             if not rec.scheduled_datetime:
-                rec.available_tutor_ids = self.env['tutor.profile'].search([])
+                rec.available_tutor_ids = self.env['tutor.profile'].search([('status', '=', 'active')])
                 rec.no_tutor_available = False
                 continue
 
@@ -1037,7 +1038,7 @@ class DemoSession(models.Model):
             # requested window. The real coverage check (with interval merging)
             # happens per-tutor below.
             domain = [('availability_ids.day_of_week', '=', day_name),
-                      ('active', '=', True)]
+                      ('active', '=', True), ('status', '=', 'active')]
             if rec.subject_id:
                 domain.append(('subject_ids', 'in', rec.subject_id.id))
 

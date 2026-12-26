@@ -164,6 +164,7 @@ class TutorAvailabilityOverview(models.TransientModel):
     _description = 'Tutor Availability Overview'
 
     tutor_id = fields.Many2one('tutor.profile', string='Filter by Tutor',
+                               domain="[('status', '=', 'active')]",
                                help='Leave blank and click "Show All" to view all tutors')
     show_all = fields.Boolean(default=False)
     result_html = fields.Html(
@@ -193,7 +194,7 @@ class TutorAvailabilityOverview(models.TransientModel):
                 )
                 continue
 
-            tutors = rec.tutor_id if rec.tutor_id else self.env['tutor.profile'].search([('active', '=', True)], order='name')
+            tutors = rec.tutor_id if rec.tutor_id else self.env['tutor.profile'].search([('status', '=', 'active')], order='name')
 
             if not tutors:
                 rec.result_html = '<p class="text-muted">No tutors found.</p>'
@@ -481,7 +482,10 @@ class TutorProfile(models.Model):
             ('effective_from', '<=', target_date),
             '|', ('effective_to', '=', False), ('effective_to', '>=', target_date),
         ]
-        hourly_eligible = self.search([('tutor_subject_rate_ids', 'in', self.env['tutor.subject.rate'].search(rate_domain).ids)])
+        hourly_eligible = self.search([
+            ('status', '=', 'active'),
+            ('tutor_subject_rate_ids', 'in', self.env['tutor.subject.rate'].search(rate_domain).ids),
+        ])
 
         fixed_rate_domain = [
             ('active_flag', '=', True),
@@ -490,7 +494,8 @@ class TutorProfile(models.Model):
         ]
         tutors_with_fixed_rate = self.env['tutor.fixed.rate'].search(fixed_rate_domain).mapped('tutor_id')
         fixed_eligible = tutors_with_fixed_rate.filtered(
-            lambda t: t.employment_type == 'permanent' and subject_id in t.subject_ids.ids
+            lambda t: t.status == 'active' and t.employment_type == 'permanent'
+            and subject_id in t.subject_ids.ids
         )
         return hourly_eligible | fixed_eligible
 

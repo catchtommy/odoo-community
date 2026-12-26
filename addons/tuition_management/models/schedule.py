@@ -19,7 +19,7 @@ class ClassSchedule(models.Model):
     course_id = fields.Many2one('course.master', string='Course', required=True, ondelete='cascade')
     # Required unless a one-time session is marked as not needing a tutor
     # (see tutor_required and _check_tutor_required).
-    tutor_id = fields.Many2one('tutor.profile', string='Tutor')
+    tutor_id = fields.Many2one('tutor.profile', string='Tutor', domain="[('status', '=', 'active')]")
     tutor_required = fields.Boolean(
         string='Tutor Required?', default=True,
         help='Untick for one-time sessions run without a tutor, e.g. a mock test '
@@ -513,6 +513,17 @@ class ClassSchedule(models.Model):
                                   dict(rec._fields['schedule_type'].selection).get(rec.schedule_type, '')] if p]
             rec.name = ' - '.join(parts) if parts else 'New Schedule'
 
+    def _is_true_reschedule(self):
+        """A schedule's lessons are reschedules only for a one-time session
+        whose reason is "Reschedule" and that links the cancelled class."""
+        self.ensure_one()
+        return bool(
+            self.schedule_type == 'one_time'
+            and self.one_time_reason == 'reschedule'
+            and self.is_reschedule
+            and self.rescheduled_from_id
+        )
+
     def _generate_occurrences(self):
         today = fields.Date.today()
         now = fields.Datetime.now()
@@ -543,7 +554,8 @@ class ClassSchedule(models.Model):
                 if existing:
                     continue
                 occ_name = f"{record.course_id.name or 'Class'} - {effective_date.strftime('%a %b %d, %Y')}"
-                if record.is_reschedule and record.rescheduled_from_id:
+                is_reschedule = record._is_true_reschedule()
+                if is_reschedule:
                     occ_name += ' (Rescheduled)'
                 Occ.create([{
                     'schedule_id': record.id, 'course_id': record.course_id.id,
@@ -551,8 +563,8 @@ class ClassSchedule(models.Model):
                     'name': occ_name,
                     'start_datetime': utc_start,
                     'stop_datetime': utc_start + timedelta(minutes=record.schedule_duration or 60),
-                    'is_rescheduled': record.is_reschedule and bool(record.rescheduled_from_id),
-                    'rescheduled_from_id': record.rescheduled_from_id.id if record.is_reschedule and record.rescheduled_from_id else False,
+                    'is_rescheduled': is_reschedule,
+                    'rescheduled_from_id': record.rescheduled_from_id.id if is_reschedule else False,
                     'exclude_from_payroll': record.exclude_from_payroll,
                 }])
                 continue
@@ -588,6 +600,10 @@ class ClassSchedule(models.Model):
                         'tutor_id': record.tutor_id.id if record.tutor_id else False,
                         'name': f"{record.course_id.name or 'Class'} - {current_date.strftime('%a %b %d, %Y')}",
                         'start_datetime': utc_start, 'stop_datetime': utc_start + timedelta(minutes=record.schedule_duration or 60),
+                        # Regular lessons are never reschedules, even when the
+                        # schedule is edited (tutor/time/days) and they are regenerated.
+                        'is_rescheduled': False,
+                        'rescheduled_from_id': False,
                         # Provider is NOT stored per-occurrence; resolved dynamically from course at runtime
                     })
                 current_date += timedelta(days=1)
@@ -699,6 +715,10 @@ class ClassSchedule(models.Model):
         recurring schedules always tutor-led."""
         if vals.get('schedule_type') == 'recurring':
             vals['tutor_required'] = True
+            # A recurring schedule is never a reschedule: drop any flags left
+            # over from when it was a one-time "Reschedule" session.
+            vals['is_reschedule'] = False
+            vals['rescheduled_from_id'] = False
         elif 'tutor_required' in vals and not vals['tutor_required']:
             vals['tutor_id'] = False
         if 'one_time_reason' in vals:
@@ -1002,7 +1022,8 @@ class ClassScheduleOccurrence(models.Model):
         store=False,
     )
     course_id = fields.Many2one('course.master', string='Course', store=True)
-    tutor_id = fields.Many2one('tutor.profile', string='Tutor', store=True)
+    tutor_id = fields.Many2one('tutor.profile', string='Tutor', store=True,
+                               domain="[('status', '=', 'active')]")
     coordinator_id = fields.Many2one(related='schedule_id.coordinator_id', string='Coordinator')
     attendance_ids = fields.One2many('attendance.record', 'class_schedule_occurrence_id', string='Attendance')
     attendance_marked = fields.Boolean(string='Attendance Marked', compute='_compute_attendance_marked', store=True)
@@ -1605,7 +1626,7 @@ class CancelLessonWizard(models.TransientModel):
         [('%02d' % m, '%02d' % m) for m in range(60)], string='Minute')
     new_lesson_ampm = fields.Selection([('am', 'AM'), ('pm', 'PM')], string='AM/PM')
     new_date = fields.Datetime(string='New Date & Time (UTC)', compute='_compute_new_date')
-    new_tutor_id = fields.Many2one('tutor.profile', string='Tutor')
+    new_tutor_id = fields.Many2one('tutor.profile', string='Tutor', domain="[('status', '=', 'active')]")
 
     @api.depends('occurrence_id')
     def _compute_lesson_timezone(self):

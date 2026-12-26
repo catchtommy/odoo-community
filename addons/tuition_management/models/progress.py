@@ -14,7 +14,7 @@ class ProgressReport(models.Model):
     student_id = fields.Many2one('student.profile', string='Student', required=True, ondelete='cascade')
     class_schedule_occurrence_id = fields.Many2one('class.schedule.occurrence', string='Class Session')
     report_date = fields.Date(string='Date', required=True, default=fields.Date.today)
-    tutor_id = fields.Many2one('tutor.profile', string='Tutor')
+    tutor_id = fields.Many2one('tutor.profile', string='Tutor', domain="[('status', '=', 'active')]")
     overall_rating = fields.Selection([
         ('excellent', 'Excellent'), ('good', 'Good'), ('satisfactory', 'Satisfactory'),
         ('needs_improvement', 'Needs Improvement'), ('poor', 'Poor'),

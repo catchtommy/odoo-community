@@ -5,3 +5,5 @@ from . import test_virtual_classroom_zoom
 from . import test_virtual_classroom_google_meet
 from . import test_tutor_payroll_company
 from . import test_study_material
+from . import test_inactive_tutor
+from . import test_schedule_tutor_change
