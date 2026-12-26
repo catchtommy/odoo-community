@@ -397,10 +397,7 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         meeting = room.with_user(self.viewer)
         self.assertEqual(meeting.recording_lesson_ids, recent)
         self.assertEqual(meeting.recording_lesson_count, 1)
-
-        action = meeting.action_open_lesson_recordings()
-        self.assertEqual(action['res_model'], 'class.schedule.occurrence')
-        self.assertEqual(self.env['class.schedule.occurrence'].search(action['domain']), recent)
+        self.assertEqual(meeting.recording_days, 7)
 
         dialog = recent.with_user(self.viewer).action_edit_recording_viewers()
         self.assertEqual(dialog['target'], 'new')
@@ -409,9 +406,30 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
     def test_virtual_meeting_recordings_need_permission(self):
         room = self._bbb_room(self.course)
         with self.assertRaises(AccessError):
-            room.with_user(self.staff).action_open_lesson_recordings()
+            room.with_user(self.staff).recording_lesson_ids
         with self.assertRaises(AccessError):
             self._lesson('L1').with_user(self.staff).action_edit_recording_viewers()
+
+    def test_virtual_meeting_form_is_simple(self):
+        from lxml import etree
+
+        def arch_for(user):
+            views = self.env['virtual.classroom.meeting'].with_user(user).get_views([(False, 'form')])
+            return etree.fromstring(views['views']['form']['arch'])
+
+        staff = arch_for(self.staff)
+        self.assertFalse(staff.xpath('//header'), 'No header buttons / status bar')
+        self.assertFalse(staff.xpath('//page[@name="technical"]'))
+        self.assertFalse(staff.xpath('//field[@name="recording_lesson_ids"]'))
+        self.assertTrue(staff.xpath('//field[@name="join_url"]'))
+
+        viewer = arch_for(self.viewer)
+        self.assertTrue(viewer.xpath('//field[@name="recording_lesson_ids"]'))
+        self.assertFalse(viewer.xpath('//page[@name="technical"]'))
+
+        admin = arch_for(self.admin)
+        self.assertTrue(admin.xpath('//page[@name="technical"]'))
+        self.assertFalse(admin.xpath('//header'))
 
     def test_watch_action_reports_not_available(self):
         occ = self._lesson('L1')

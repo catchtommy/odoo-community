@@ -4,7 +4,6 @@ import logging
 from odoo import api, fields, models
 from odoo.exceptions import UserError
 
-from .user_permission import require_permission
 
 _logger = logging.getLogger(__name__)
 
@@ -100,6 +99,11 @@ class VirtualClassroomMeeting(models.Model):
         compute='_compute_recording_lesson_ids',
         groups='tuition_management.group_tuition_recording_view,base.group_system',
     )
+    recording_days = fields.Integer(
+        string='Recording Availability (days)',
+        compute='_compute_recording_lesson_ids',
+        groups='tuition_management.group_tuition_recording_view,base.group_system',
+    )
 
     _uniq_occurrence_provider = models.Constraint(
         'unique(occurrence_id, provider)',
@@ -116,30 +120,15 @@ class VirtualClassroomMeeting(models.Model):
     @api.depends('course_id', 'provider')
     def _compute_recording_lesson_ids(self):
         Occurrence = self.env['class.schedule.occurrence'].sudo()
+        days = self.env['virtual.classroom.service']._recording_days()
         for meeting in self:
+            meeting.recording_days = days
             lessons = Occurrence
             if meeting.provider == 'bbb' and meeting.course_id:
                 lessons = Occurrence.search(
                     meeting._recording_lessons_domain(), order='recording_started_at desc')
             meeting.recording_lesson_ids = lessons
             meeting.recording_lesson_count = len(lessons)
-
-    def action_open_lesson_recordings(self):
-        """List this BBB room's recorded lessons, with Watch Recording and
-        an editable Recording Viewers column."""
-        self.ensure_one()
-        require_permission(self.env.user, 'recording_view')
-        if self.provider != 'bbb':
-            raise UserError('Lesson recordings are only made for BigBlueButton classes.')
-        return {
-            'type': 'ir.actions.act_window',
-            'name': 'Lesson Recordings — %s' % (self.course_id.display_name or ''),
-            'res_model': 'class.schedule.occurrence',
-            'view_mode': 'list',
-            'views': [(self.env.ref('tuition_management.view_occurrence_recording_list').id, 'list')],
-            'domain': self._recording_lessons_domain(),
-            'context': {'create': False, 'delete': False},
-        }
 
     def action_retry(self):
         for meeting in self:
