@@ -10,3 +10,4 @@ from . import test_schedule_tutor_change
 from . import test_lesson_time_edit
 from . import test_progress_report_approval
 from . import test_bbb_recording
+from . import test_assignment_compress

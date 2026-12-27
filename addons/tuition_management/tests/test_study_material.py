@@ -200,6 +200,24 @@ class TestStudyMaterial(TransactionCase):
         stored = base64.b64decode(self.material.with_context(bin_size=False).file)
         self.assertLess(len(stored), len(raw) * 0.5)
 
+    def test_document_without_photos_is_repacked(self):
+        import io
+        from pypdf import PdfReader, PdfWriter
+        try:
+            import pikepdf  # noqa: F401
+        except ImportError:
+            self.skipTest('pikepdf is not installed')
+        writer = PdfWriter()
+        for _i in range(300):
+            writer.add_blank_page(595, 842)
+        buf = io.BytesIO()
+        writer.write(buf)
+        raw = buf.getvalue()
+        material = self._material(raw, 'document.pdf')
+        stored = base64.b64decode(material.with_context(bin_size=False).file)
+        self.assertLess(len(stored), len(raw) * 0.7)
+        self.assertEqual(len(PdfReader(io.BytesIO(stored)).pages), 300)
+
     def test_small_or_unreadable_pdf_is_stored_as_uploaded(self):
         for raw in (base64.b64decode(PDF_DATA), b'%PDF-1.4 not really a pdf'):
             material = self._material(raw, 'plain.pdf')

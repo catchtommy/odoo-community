@@ -1,11 +1,11 @@
 /** @odoo-module **/
 /**
- * Study materials (portal): shrink photos in the browser before upload, so
+ * Study materials and assignments (portal): shrink photos in the browser before upload, so
  * a 5–10 MB phone photo goes up as a few hundred KB and looks the same on
  * screen and in print (longest side 1920 px — the size Odoo would resize it
  * to on the server anyway — JPEG quality 0.85).
  *
- * Applies to forms marked data-tm-compress-upload. Only JPEG / PNG / WEBP
+ * Applies to every file input of forms marked data-tm-compress-upload. Only JPEG / PNG / WEBP
  * images; PDFs and documents are sent unchanged (Odoo compresses PDFs on
  * the server). If anything goes wrong, or the result isn't smaller, the
  * original file is uploaded.
@@ -51,9 +51,10 @@ document.addEventListener(
         if (form.dataset.tmCompressed === "1") {
             return; // second pass: let it submit
         }
-        const input = form.querySelector('input[type="file"][name="file"]');
-        const file = input?.files?.[0];
-        if (!file || !IMAGE_TYPES.includes(file.type)) {
+        const inputs = [...form.querySelectorAll('input[type="file"]')].filter((input) =>
+            [...input.files].some((file) => IMAGE_TYPES.includes(file.type))
+        );
+        if (!inputs.length) {
             return;
         }
         ev.preventDefault();
@@ -61,15 +62,17 @@ document.addEventListener(
         if (button) {
             button.disabled = true;
         }
-        try {
-            const smaller = await shrinkImage(file);
-            if (smaller !== file) {
+        for (const input of inputs) {
+            try {
                 const dt = new DataTransfer();
-                dt.items.add(smaller);
+                for (const file of input.files) {
+                    // a photo that can't be read is sent as it is
+                    dt.items.add(await shrinkImage(file).catch(() => file));
+                }
                 input.files = dt.files;
+            } catch {
+                // keep the original files
             }
-        } catch {
-            // keep the original file
         }
         form.dataset.tmCompressed = "1";
         if (button) {

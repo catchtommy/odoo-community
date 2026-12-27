@@ -639,7 +639,7 @@
                     </t>
                 </t>
                 <t t-if="not submission">
-                    <form t-attf-action="/my/assignments/#{assignment.id}/submit" method="POST" enctype="multipart/form-data">
+                    <form t-attf-action="/my/assignments/#{assignment.id}/submit" method="POST" enctype="multipart/form-data" data-tm-compress-upload="1">
                         <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
                         <div style="margin-bottom:10px;">
                             <label style="font-size:11px;font-weight:600;display:block;margin-bottom:4px;">Upload File (optional)</label>
@@ -667,7 +667,7 @@
                         <t t-if="submission.status == 'rework'">Your tutor has requested a rework. Review the feedback above, then use this section to resubmit — it will replace your file/note above with a new attempt.</t>
                         <t t-else="">Already submitted, but need to make a change? Use this section only if you want to replace your submission above with a new attempt.</t>
                     </div>
-                    <form t-attf-action="/my/assignments/#{assignment.id}/submit" method="POST" enctype="multipart/form-data">
+                    <form t-attf-action="/my/assignments/#{assignment.id}/submit" method="POST" enctype="multipart/form-data" data-tm-compress-upload="1">
                         <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
                         <div style="margin-bottom:10px;">
                             <label style="font-size:11px;font-weight:600;display:block;margin-bottom:4px;">Upload File (optional)</label>

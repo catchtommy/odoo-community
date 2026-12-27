@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Visually lossless PDF compression for uploaded study materials.
+"""Visually lossless PDF compression for uploaded study materials and
+assignment files (tutor attachments and student submissions).
 
-Two steps, both done with pypdf + Pillow (already Odoo dependencies):
+Two steps (pypdf + Pillow, then pikepdf if it is installed):
 
 1. Scanned / photographed pages: picture images that are sharper than
    ``MAX_DPI`` *at full-page size* are scaled down to that and saved as
    JPEG at ``JPEG_QUALITY``. 200 dpi / quality 85 reads and prints the
    same as the original. Text, vector drawings, fonts, links and form
    fields are never touched — only oversized raster images.
-2. Lossless clean-up: page content streams are re-compressed and
-   identical / unused objects removed.
+2. Lossless repack with pikepdf: internal objects and streams are packed
+   tightly. Shrinks designed documents that have no oversized photos.
 
 Never raises and never makes things worse: the original bytes are
 returned if the PDF is encrypted or unreadable, if anything fails, if the
@@ -77,26 +78,57 @@ def _shrink_images(writer):
     return count
 
 
+def _shrink_scans(data):
+    """Return (bytes, count): ``data`` with oversized images scaled down, or
+    ``data`` itself and 0 when there is nothing to scale down."""
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(data)))
+    count = _shrink_images(writer)
+    if not count:
+        return data, 0
+    for page in writer.pages:
+        page.compress_content_streams(level=9)
+    writer.compress_identical_objects(remove_identicals=True, remove_orphans=True)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue(), count
+
+
+def _repack(data):
+    """Lossless: pack the PDF's internal objects and streams tightly. This is
+    what shrinks designed documents (InDesign, Word...) without big photos."""
+    import pikepdf
+
+    out = io.BytesIO()
+    with pikepdf.open(io.BytesIO(data)) as pdf:
+        pdf.save(out, object_stream_mode=pikepdf.ObjectStreamMode.generate,
+                 compress_streams=True, recompress_flate=True)
+    return out.getvalue()
+
+
 def compress_pdf(data):
     """Return (bytes, info) — a smaller, visually identical PDF, or the
     original ``data`` unchanged. ``info`` is a short note for the log."""
     if not data or not data.startswith(b'%PDF'):
         return data, 'not a PDF'
     try:
-        from pypdf import PdfReader, PdfWriter
+        from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
             return data, 'encrypted, kept as is'
         pages = len(reader.pages)
-        writer = PdfWriter(clone_from=reader)
-        shrunk = _shrink_images(writer)
-        for page in writer.pages:
-            page.compress_content_streams(level=9)
-        writer.compress_identical_objects(remove_identicals=True, remove_orphans=True)
-        out = io.BytesIO()
-        writer.write(out)
-        result = out.getvalue()
+        result, shrunk = _shrink_scans(data)
+        try:
+            repacked = _repack(result)
+            if len(repacked) < len(result):
+                result = repacked
+        except ImportError:
+            _logger.warning('pikepdf is not installed: PDFs without large photos '
+                            'will not get smaller (pip install pikepdf)')
+        except Exception as exc:  # noqa: BLE001 — keep the result of step 1
+            _logger.info('PDF repack skipped: %s', exc)
 
         if len(PdfReader(io.BytesIO(result)).pages) != pages:
             return data, 'page count changed, kept original'
@@ -106,3 +138,13 @@ def compress_pdf(data):
     except Exception as exc:  # noqa: BLE001 — never block an upload
         _logger.info('PDF compression skipped, keeping the original: %s', exc)
         return data, 'failed, kept original'
+
+
+def compress_upload(filename, data):
+    """Bytes to store for an uploaded assignment file: PDFs are compressed,
+    every other file type is returned unchanged."""
+    if not data or not data.startswith(b'%PDF'):
+        return data
+    result, info = compress_pdf(data)
+    _logger.info('Assignment file "%s": PDF compression: %s', filename, info)
+    return result

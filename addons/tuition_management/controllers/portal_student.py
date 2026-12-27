@@ -7,6 +7,7 @@ import base64
 import json
 import re
 
+from ..services.file_compress import compress_upload
 from .portal_mixin import PortalMixin
 
 
@@ -492,7 +493,7 @@ class StudentPortal(http.Controller, PortalMixin):
         if uploaded_file and uploaded_file.filename:
             attachment = request.env['ir.attachment'].sudo().create({
                 'name': uploaded_file.filename,
-                'datas': base64.b64encode(uploaded_file.read()),
+                'datas': base64.b64encode(compress_upload(uploaded_file.filename, uploaded_file.read())),
                 'res_model': 'assignment.submission',
                 'type': 'binary',
             })
@@ -517,6 +518,8 @@ class StudentPortal(http.Controller, PortalMixin):
                 }
                 if is_pdf:
                     ann_vals['mimetype'] = 'application/pdf'
+                    ann_vals['datas'] = base64.b64encode(
+                        compress_upload(ann_name, base64.b64decode(b64data)))
                 ann_att = request.env['ir.attachment'].sudo().create(ann_vals)
                 attachment_ids.append(ann_att.id)
 

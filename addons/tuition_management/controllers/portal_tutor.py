@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import base64
 import json
 
+from ..services.file_compress import compress_upload
 from .portal_mixin import PortalMixin
 
 
@@ -608,7 +609,7 @@ class TutorPortal(http.Controller, PortalMixin):
             if uploaded_file and uploaded_file.filename:
                 attachment = request.env['ir.attachment'].sudo().create({
                     'name': uploaded_file.filename,
-                    'datas': base64.b64encode(uploaded_file.read()),
+                    'datas': base64.b64encode(compress_upload(uploaded_file.filename, uploaded_file.read())),
                     'res_model': 'course.assignment',
                     'res_id': assignment.id,
                     'type': 'binary',
@@ -691,7 +692,7 @@ class TutorPortal(http.Controller, PortalMixin):
             if uploaded_file and uploaded_file.filename:
                 att = request.env['ir.attachment'].sudo().create({
                     'name': uploaded_file.filename,
-                    'datas': base64.b64encode(uploaded_file.read()),
+                    'datas': base64.b64encode(compress_upload(uploaded_file.filename, uploaded_file.read())),
                     'res_model': 'course.assignment',
                     'res_id': assignment.id,
                     'type': 'binary',

@@ -1501,7 +1501,7 @@
 
                         <!-- ── Edit mode ── -->
                         <div id="asgn_edit_panel" style="display:none; padding:20px;">
-                            <form t-attf-action="/my/tutor/assignment/#{assignment.id}/edit" method="POST" enctype="multipart/form-data" id="asgn-edit-form">
+                            <form t-attf-action="/my/tutor/assignment/#{assignment.id}/edit" method="POST" enctype="multipart/form-data" id="asgn-edit-form" data-tm-compress-upload="1">
                                 <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
 
                                 <!-- Title -->
@@ -1728,7 +1728,10 @@
                                     } catch(e) { /* DataTransfer not supported — input already has last selection */ }
                                 }
 
-                                document.getElementById('asgn-edit-form').submit();
+                                // requestSubmit() fires the submit event, so photos are shrunk first
+                                // (upload_image_compress.js); plain submit() would skip that.
+                                var form = document.getElementById('asgn-edit-form');
+                                if (form.requestSubmit) { form.requestSubmit(); } else { form.submit(); }
                             }
 
                             // ── Delete existing attachment ─────────────────
@@ -2007,7 +2010,7 @@
 
         <div class="tm-card">
             <div class="tm-card-body">
-                <form t-attf-action="/my/tutor/courses/#{course.id}/assignments/create" method="POST" enctype="multipart/form-data" id="asgn-create-form">
+                <form t-attf-action="/my/tutor/courses/#{course.id}/assignments/create" method="POST" enctype="multipart/form-data" id="asgn-create-form" data-tm-compress-upload="1">
                     <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
                     <input type="hidden" name="draft" id="asgn_draft_flag" value="0"/>
 
@@ -2169,7 +2172,10 @@
                             } catch(e) { /* DataTransfer not supported — input already has last selection */ }
                         }
 
-                        document.getElementById('asgn-create-form').submit();
+                        // requestSubmit() fires the submit event, so photos are shrunk first
+                        // (upload_image_compress.js); plain submit() would skip that.
+                        var form = document.getElementById('asgn-create-form');
+                        if (form.requestSubmit) { form.requestSubmit(); } else { form.submit(); }
                     }
                     ]]>
                 </script>
