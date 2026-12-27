@@ -109,7 +109,7 @@
     optional: course_enrollments (shows a course dropdown), selected_enrollment_id
 -->
 <template id="study_material_upload_form" name="Study Material: Upload Form">
-    <form t-att-action="upload_action" method="POST" enctype="multipart/form-data"
+    <form t-att-action="upload_action" method="POST" enctype="multipart/form-data" data-tm-compress-upload="1"
           style="padding:16px;border-top:1px solid var(--tm-border);">
         <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
         <input type="hidden" name="redirect" t-att-value="back_url"/>
@@ -262,7 +262,7 @@
                     <i class="fa fa-book"/> <t t-esc="material.course_id.name"/>
                     · <i class="fa fa-user"/> <t t-esc="material.student_id.name"/>
                 </div>
-                <form t-attf-action="/my/study-materials/#{material.id}/update" method="POST" enctype="multipart/form-data">
+                <form t-attf-action="/my/study-materials/#{material.id}/update" method="POST" enctype="multipart/form-data" data-tm-compress-upload="1">
                     <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
                     <input type="hidden" name="redirect" t-att-value="back_url"/>
                     <div class="mb-3">

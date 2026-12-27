@@ -17,6 +17,7 @@ Odoo filestore as an ``ir.attachment`` owned by the material record and is
 removed together with it.
 """
 import base64
+import logging
 import os
 from datetime import timedelta
 from urllib.parse import quote as url_quote
@@ -25,6 +26,10 @@ import pytz
 
 from odoo import api, fields, models
 from odoo.exceptions import ValidationError
+
+from ..services.file_compress import compress_pdf
+
+_logger = logging.getLogger(__name__)
 
 STUDY_MATERIAL_MAX_SIZE_MB = 25
 STUDY_MATERIAL_MAX_SIZE = STUDY_MATERIAL_MAX_SIZE_MB * 1024 * 1024
@@ -175,14 +180,37 @@ class CourseStudyMaterial(models.Model):
     # CRUD
     # ──────────────────────────────────────────────
 
+    def _compress_file_vals(self, vals, file_name):
+        """Visually lossless compression of an uploaded PDF, in place in
+        ``vals`` (see services/file_compress.py). Any other file type, or a
+        PDF that doesn't get worthwhile smaller, is stored as uploaded."""
+        data = vals.get('file')
+        if not data or not (file_name or '').lower().endswith('.pdf'):
+            return
+        try:
+            raw = base64.b64decode(data)
+        except (ValueError, TypeError):
+            return
+        compressed, info = compress_pdf(raw)
+        _logger.info('Study material "%s": PDF compression: %s', file_name, info)
+        if compressed is not raw:
+            vals['file'] = base64.b64encode(compressed)
+
     @api.model_create_multi
     def create(self, vals_list):
         for vals in vals_list:
             if not vals.get('uploaded_by_role') and not self.env.user.share:
                 vals['uploaded_by_role'] = 'coordinator'
+            self._compress_file_vals(vals, vals.get('file_name'))
         # Portal users must not be auto-subscribed as followers of a record
         # they can only reach through the portal controllers.
         return super(CourseStudyMaterial, self.with_context(mail_create_nosubscribe=True)).create(vals_list)
+
+    def write(self, vals):
+        if vals.get('file'):
+            vals = dict(vals)
+            self._compress_file_vals(vals, vals.get('file_name') or self[:1].file_name)
+        return super().write(vals)
 
     # ──────────────────────────────────────────────
     # BACKEND ACTIONS

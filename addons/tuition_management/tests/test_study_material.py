@@ -162,3 +162,50 @@ class TestStudyMaterial(TransactionCase):
         action = self.material.with_user(self.coordinator).action_download()
         self.assertEqual(action['type'], 'ir.actions.act_url')
         self.assertIn('/web/content/course.study.material/%s/file/workbook.pdf' % self.material.id, action['url'])
+
+    # ── Uploaded PDFs are compressed (visually lossless) before storage ──
+
+    @staticmethod
+    def _scan_pdf(pages=2):
+        # A "phone scan": full-page photos far sharper than 200 dpi.
+        import io
+        from PIL import Image
+        images = [Image.effect_noise((3000, 4000), 40).convert('RGB') for _ in range(pages)]
+        buf = io.BytesIO()
+        images[0].save(buf, 'PDF', save_all=True, append_images=images[1:], quality=95,
+                       resolution=72 * 4000 / 842)
+        return buf.getvalue()
+
+    def _material(self, raw, name='scan.pdf'):
+        return self.env['course.study.material'].create({
+            'name': 'Scan', 'course_id': self.course.id, 'student_id': self.student.id,
+            'file': base64.b64encode(raw), 'file_name': name, 'uploaded_by_role': 'student',
+        })
+
+    def test_scanned_pdf_is_compressed_and_still_opens(self):
+        import io
+        from pypdf import PdfReader
+        raw = self._scan_pdf()
+        material = self._material(raw)
+        stored = base64.b64decode(material.with_context(bin_size=False).file)
+        self.assertLess(len(stored), len(raw) * 0.5)
+        reader = PdfReader(io.BytesIO(stored))
+        self.assertEqual(len(reader.pages), 2)
+        self.assertEqual(max(reader.pages[0].images[0].image.size), 2339)  # A4 at 200 dpi
+        self.assertEqual(material.file_size, len(stored))
+
+    def test_replacing_the_file_is_compressed_too(self):
+        raw = self._scan_pdf(1)
+        self.material.write({'file': base64.b64encode(raw), 'file_name': 'new.pdf'})
+        stored = base64.b64decode(self.material.with_context(bin_size=False).file)
+        self.assertLess(len(stored), len(raw) * 0.5)
+
+    def test_small_or_unreadable_pdf_is_stored_as_uploaded(self):
+        for raw in (base64.b64decode(PDF_DATA), b'%PDF-1.4 not really a pdf'):
+            material = self._material(raw, 'plain.pdf')
+            self.assertEqual(base64.b64decode(material.with_context(bin_size=False).file), raw)
+
+    def test_other_file_types_are_untouched(self):
+        raw = b'plain text notes ' * 1000
+        material = self._material(raw, 'notes.txt')
+        self.assertEqual(base64.b64decode(material.with_context(bin_size=False).file), raw)

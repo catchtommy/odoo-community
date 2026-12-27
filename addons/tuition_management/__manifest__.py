@@ -102,9 +102,11 @@
             "tuition_management/static/src/attendance_report/attendance_report.js",
             "tuition_management/static/src/attendance_report/attendance_report.xml",
             "tuition_management/static/src/datetime_picker/hide_week_numbers.js",
+            "tuition_management/static/src/study_material/upload_image_compress.js",
         ],
         "web.assets_frontend": [
             "tuition_management/static/src/datetime_picker/hide_week_numbers.js",
+            "tuition_management/static/src/study_material/upload_image_compress.js",
         ],
     },
 }
