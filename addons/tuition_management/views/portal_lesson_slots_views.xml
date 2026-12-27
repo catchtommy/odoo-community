@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!--
+        Previous / Current / Next class card for the tutor and student home
+        pages: they pick which class to start / join / rejoin. The running
+        class is highlighted.
+        Expects: lesson_slots ({'previous','current','next'}), slot_times,
+                 previous_rejoinable, slot_role ('tutor' | 'student'), schedule_url.
+    -->
+    <template id="portal_lesson_slots_card" name="Portal: Previous / Current / Next Class">
+        <div class="tm-card" style="margin-bottom:20px;">
+            <div class="tm-card-header">
+                <div class="tm-card-title"><i class="fa fa-video-camera"/> Classes</div>
+                <a t-att-href="schedule_url" class="tm-card-action">Full Schedule →</a>
+            </div>
+            <div class="tm-card-body">
+                <style>
+                    .tm-slots { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; }
+                    .tm-slot { border:1px solid var(--tm-border); border-radius:10px; padding:14px 16px; background:#fff;
+                               display:flex; flex-direction:column; gap:8px; }
+                    .tm-slot-current { border:2px solid var(--tm-green-dark); background:#F1F8F1;
+                                       box-shadow:0 2px 10px rgba(76,175,80,0.15); }
+                    .tm-slot-label { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.5px;
+                                     color:var(--tm-text-light); display:flex; align-items:center; gap:6px; }
+                    .tm-slot-current .tm-slot-label { color:var(--tm-green-dark); }
+                    .tm-slot-course { font-weight:700; font-size:14px; }
+                    .tm-slot-time { font-size:12px; color:var(--tm-grey); }
+                    .tm-slot-empty { color:var(--tm-text-light); font-size:12px; font-style:italic; }
+                    .tm-slot { min-width:0; overflow:hidden; }
+                    .tm-slot-action { margin-top:auto; width:100%; }
+                    .tm-slot-action form { margin:0; }
+                    .tm-slot-action .tm-btn { display:flex; align-items:center; justify-content:center; gap:6px;
+                                              width:100%; max-width:100%; box-sizing:border-box;
+                                              white-space:normal; text-align:center; line-height:1.3; }
+                </style>
+                <div class="tm-slots">
+                    <t t-foreach="[('previous', 'Previous', 'fa-history'), ('current', 'Current', 'fa-circle'), ('next', 'Next', 'fa-forward')]" t-as="slot">
+                        <t t-set="_lesson" t-value="lesson_slots.get(slot[0])"/>
+                        <div t-attf-class="tm-slot #{'tm-slot-current' if slot[0] == 'current' and _lesson else ''}">
+                            <div class="tm-slot-label">
+                                <i t-attf-class="fa #{slot[2]}"/> <t t-esc="slot[1]"/>
+                                <t t-if="slot[0] == 'current' and _lesson"><span class="tm-badge tm-badge-green" style="margin-left:auto;">In progress</span></t>
+                            </div>
+                            <t t-if="_lesson">
+                                <div class="tm-slot-course"><t t-esc="_lesson.course_id.name or '—'"/></div>
+                                <div class="tm-slot-time"><i class="fa fa-clock-o"/> <t t-esc="slot_times.get(_lesson.id, '—')"/></div>
+                                <t t-set="_prov" t-value="_lesson.course_id.virtual_provider_default or 'bbb'"/>
+                                <div>
+                                    <span t-attf-class="tm-badge #{_prov == 'bbb' and 'tm-badge-blue' or _prov == 'zoom' and 'tm-badge-purple' or 'tm-badge-green'}">
+                                        <i class="fa fa-video-camera"/>
+                                        <t t-if="_prov == 'bbb'"> BBB</t>
+                                        <t t-elif="_prov == 'zoom'"> Zoom</t>
+                                        <t t-else=""> Meet</t>
+                                    </span>
+                                </div>
+                                <div class="tm-slot-action">
+                                    <!-- A class marked completed (attendance saved) can still be
+                                         rejoined while in its time + grace, in case it dropped out. -->
+                                    <t t-if="slot[0] == 'previous' and not previous_rejoinable">
+                                        <span t-if="_lesson.lesson_status == 'completed'" class="tm-badge tm-badge-grey"><i class="fa fa-check"/> Completed</span>
+                                        <span t-else="" class="tm-badge tm-badge-grey"><i class="fa fa-flag-checkered"/> Ended</span>
+                                    </t>
+                                    <t t-elif="slot_role == 'tutor'">
+                                        <form t-attf-action="/my/tutor/lesson/#{_lesson.id}/start-class" method="post" target="_blank">
+                                            <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
+                                            <button type="submit" t-attf-class="tm-btn tm-btn-sm #{'tm-btn-primary' if slot[0] == 'current' else 'tm-btn-outline'}">
+                                                <i class="fa fa-play"/>
+                                                <t t-if="slot[0] == 'current'"> Start / Rejoin Class</t>
+                                                <t t-elif="slot[0] == 'previous'"> Rejoin Class</t>
+                                                <t t-else=""> Start Class</t>
+                                            </button>
+                                        </form>
+                                    </t>
+                                    <t t-else="">
+                                        <a t-attf-href="/my/student/lesson/#{_lesson.id}/join-class" target="_blank"
+                                           t-attf-class="tm-btn tm-btn-sm #{'tm-btn-green' if slot[0] == 'current' else 'tm-btn-outline'}">
+                                            <i class="fa fa-video-camera"/>
+                                            <t t-if="slot[0] == 'previous'"> Rejoin Class</t>
+                                            <t t-else=""> Join Class</t>
+                                        </a>
+                                    </t>
+                                </div>
+                            </t>
+                            <t t-else="">
+                                <div class="tm-slot-empty">
+                                    <t t-if="slot[0] == 'previous'">No previous class.</t>
+                                    <t t-elif="slot[0] == 'current'">No class running now.</t>
+                                    <t t-else="">No upcoming class scheduled.</t>
+                                </div>
+                            </t>
+                        </div>
+                    </t>
+                </div>
+            </div>
+        </div>
+    </template>
+</odoo>

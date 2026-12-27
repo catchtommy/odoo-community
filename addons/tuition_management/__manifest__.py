@@ -63,6 +63,7 @@
         "views/login_templates.xml",
         "views/portal_common.xml",
         "views/portal_student_views.xml",
+        "views/portal_lesson_slots_views.xml",
         "views/portal_tutor_views.xml",
         "views/portal_parent_views.xml",
         "views/portal_templates.xml",

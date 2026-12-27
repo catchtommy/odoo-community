@@ -116,6 +116,13 @@ class TestVirtualClassroomZoom(TransactionCase):
         self.assertEqual(meeting_b.occurrence_id, occ_b)
         self.assertEqual(meeting_a.course_id, meeting_b.course_id)
         self.assertNotEqual(meeting_a.join_url, meeting_b.join_url)
+        # Zoom keeps its waiting room: the tutor admits students.
+        created = [c.kwargs['json'] for c in post.call_args_list
+                   if '/meetings' in c.args[0] and 'json' in c.kwargs]
+        self.assertTrue(created)
+        for payload in created:
+            self.assertTrue(payload['settings']['waiting_room'])
+            self.assertFalse(payload['settings']['join_before_host'])
 
     def test_zoom_availability_scan_skips_busy_accounts(self):
         occ = self.make_occurrence('Lesson')

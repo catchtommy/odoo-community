@@ -3,7 +3,7 @@ import logging
 from datetime import timedelta
 from urllib.parse import urlparse
 
-from odoo import fields, models
+from odoo import api, fields, models
 from psycopg2 import IntegrityError
 
 from odoo.exceptions import AccessError, UserError
@@ -18,6 +18,14 @@ _logger = logging.getLogger(__name__)
 # exploited indefinitely. BigBlueButton intentionally reuses one persistent
 # link per course and is not subject to this.
 EXPIRY_GRACE_MINUTES = 30
+# A lesson stays on the portal home pages (Next Upcoming Session, upcoming
+# lists, with its Join / Start button) until this long after its scheduled
+# end, so anyone who arrives late, or whose connection drops, can get back in
+# while the class is still running or running over.
+LESSON_REJOIN_GRACE_MINUTES = 30
+# A lesson starting within this many minutes takes priority over one that
+# has just ended (back-to-back classes).
+LESSON_STARTING_SOON_MINUTES = 15
 
 # Lesson recordings (BigBlueButton only).
 RECORDING_DAYS_DEFAULT = 30
@@ -215,23 +223,129 @@ class VirtualClassroomService(models.AbstractModel):
 
         return meeting
 
+    @api.model
+    def lesson_not_over_domain(self):
+        """Domain on class.schedule.occurrence: lessons that haven't
+        started yet, or have started and not ended (scheduled end +
+        LESSON_REJOIN_GRACE_MINUTES). Used instead of "starts in the
+        future", which dropped a lesson from the portal the moment it
+        began."""
+        now = fields.Datetime.now()
+        return ['|',
+                ('start_datetime', '>=', now),
+                ('stop_datetime', '>', now - timedelta(minutes=LESSON_REJOIN_GRACE_MINUTES))]
+
+    @api.model
+    def order_lessons_for_now(self, lessons):
+        """Order lessons (already limited by lesson_not_over_domain) by what
+        matters right now, so a single "Next Session" card shows the right
+        class even when classes are back to back:
+
+        1. in its scheduled time now (if two overlap, the later-started one);
+        2. starting within LESSON_STARTING_SOON_MINUTES;
+        3. ended, still within the rejoin grace (most recently ended first);
+        4. later lessons, soonest first.
+        """
+        now = fields.Datetime.now()
+        soon = now + timedelta(minutes=LESSON_STARTING_SOON_MINUTES)
+
+        def rank(lesson):
+            start = lesson.start_datetime
+            stop = lesson.stop_datetime or start
+            if start <= now < stop:
+                return (0, -start.timestamp())
+            if now < start <= soon:
+                return (1, start.timestamp())
+            if stop <= now:
+                return (2, -stop.timestamp())
+            return (3, start.timestamp())
+
+        return lessons.sorted(key=rank)
+
+    @api.model
+    def lesson_slots(self, domain):
+        """Previous, current and next class among the lessons matching
+        ``domain`` (cancelled lessons excluded), however far away — for the
+        tutor and student home pages, so they pick which class to join:
+
+        - current: in its scheduled time now (if two overlap, the later one);
+        - previous: the one that ended most recently;
+        - next: the one starting soonest.
+
+        Returns {'previous': lesson, 'current': lesson, 'next': lesson}, any
+        of which may be an empty recordset.
+        """
+        Occurrence = self.env['class.schedule.occurrence'].sudo()
+        now = fields.Datetime.now()
+        base = list(domain) + [('lesson_status', '!=', 'cancelled')]
+        current = Occurrence.search(base + [
+            ('start_datetime', '<=', now), ('stop_datetime', '>', now),
+        ], order='start_datetime desc, id desc', limit=1)
+        previous = Occurrence.search(base + [
+            ('stop_datetime', '<=', now),
+            ('id', 'not in', current.ids),
+        ], order='stop_datetime desc, id desc', limit=1)
+        upcoming = Occurrence.search(base + [
+            ('start_datetime', '>', now),
+        ], order='start_datetime asc, id asc', limit=1)
+        return {'previous': previous, 'current': current, 'next': upcoming}
+
+    @api.model
+    def tutor_lesson_slots(self, tutor):
+        """Previous / current / next class the tutor teaches."""
+        if not tutor:
+            empty = self.env['class.schedule.occurrence'].browse()
+            return {'previous': empty, 'current': empty, 'next': empty}
+        return self.lesson_slots([('tutor_id', '=', tutor.id)])
+
+    @api.model
+    def student_lesson_slots(self, course_ids):
+        """Previous / current / next class of the student's courses (several
+        courses / subjects, possibly back to back)."""
+        return self.lesson_slots([('course_id', 'in', list(course_ids or []))])
+
+    @api.model
+    def lesson_rejoinable(self, lesson):
+        """Whether a class that has ended may still be rejoined: until
+        LESSON_REJOIN_GRACE_MINUTES after its scheduled end, in case it is
+        running over (same rule as the rest of the portal)."""
+        if not lesson:
+            return False
+        return bool(self.env['class.schedule.occurrence'].sudo().search_count(
+            [('id', '=', lesson.id)] + self.lesson_not_over_domain()))
+
+    @api.model
+    def lesson_finished(self, lesson):
+        """Marked completed and past its rejoin time. Attendance can be saved
+        as soon as a class starts, which marks it completed: until
+        LESSON_REJOIN_GRACE_MINUTES after its scheduled end it can still be
+        rejoined (or reopened) if the class drops out midway."""
+        return lesson.lesson_status == 'completed' and not self.lesson_rejoinable(lesson)
+
     def start_meeting(self, occurrence, provider_code=False):
         occurrence.ensure_one()
-        if occurrence.lesson_status in ('cancelled', 'completed'):
-            raise UserError('You cannot start a cancelled or completed lesson.')
+        if occurrence.lesson_status == 'cancelled':
+            raise UserError('You cannot start a cancelled lesson.')
+        if self.lesson_finished(occurrence):
+            raise UserError('This class has already finished.')
         if not self._can_start(occurrence):
             raise AccessError('You cannot start this class.')
 
         provider_code = self._selected_provider(occurrence, provider_code)
         meeting = self._ensure_meeting(occurrence, provider_code)
-        # One class row per lesson started online (Virtual Classroom menu).
+        self._mark_started(occurrence, meeting)
+        return meeting
+
+    def _mark_started(self, occurrence, meeting):
+        """One class row per lesson started online (Virtual Classroom menu):
+        record when it was first / last started — by the tutor, or by a
+        student who joined first."""
         session = self._session(occurrence, meeting)
         now = fields.Datetime.now()
         session_vals = {'last_started_at': now}
         if not session.started_at:
             session_vals['started_at'] = now
         session.write(session_vals)
-        return meeting
 
     def expire_meeting(self, meeting):
         meeting.ensure_one()
@@ -319,6 +433,13 @@ class VirtualClassroomService(models.AbstractModel):
             raise UserError('The configured classroom URL points to localhost. Use the lesson Join button after the tutor starts the class, or update the course URL.')
         return url
 
+    def _check_student_may_open(self, occurrence):
+        """A student opens (or reopens) the class room unless the lesson
+        has finished: a finished lesson must not be restarted (and recorded
+        again) by a student."""
+        if self.lesson_finished(occurrence):
+            raise UserError('This class has already finished.')
+
     def get_student_join_url(self, occurrence, student):
         occurrence.ensure_one()
         enrollment = self.env['course.enrollment'].sudo().search([
@@ -356,6 +477,14 @@ class VirtualClassroomService(models.AbstractModel):
             else:
                 meeting = self.env['virtual.classroom.meeting']
         user_id = 'student-%s' % student.id
+        if meeting and meeting.state == 'ready' and meeting.provider == 'bbb' \
+                and not self._provider('bbb').is_room_open(meeting):
+            # The BBB room closed after the last class (Odoo still has it as
+            # "ready"): reopen it, so the student goes straight in instead of
+            # being sent to a room that no longer exists.
+            self._check_student_may_open(occurrence)
+            meeting = self._ensure_meeting(occurrence, 'bbb')
+            self._mark_started(occurrence, meeting)
         if meeting and meeting.state == 'ready':
             display_name = student.name or self.env.user.name
             url = self._provider(meeting.provider).get_attendee_url(meeting, display_name, user_id=user_id)
@@ -368,7 +497,11 @@ class VirtualClassroomService(models.AbstractModel):
             self._log_join(occurrence, False, 'student', student=student)
             return legacy_url
 
+        # Nobody has opened the class yet: the student opens it and goes
+        # straight in (no waiting for the tutor).
+        self._check_student_may_open(occurrence)
         meeting = self._ensure_meeting(occurrence, provider_code)
+        self._mark_started(occurrence, meeting)
         display_name = student.name or self.env.user.name
         url = self._provider(meeting.provider).get_attendee_url(meeting, display_name, user_id=user_id)
         if url:

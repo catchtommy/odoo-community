@@ -2,7 +2,7 @@
 from odoo import http, fields
 from odoo.http import request
 from werkzeug.urls import url_quote_plus
-from datetime import timedelta, datetime
+from datetime import timedelta
 from types import SimpleNamespace
 import base64
 import json
@@ -102,8 +102,9 @@ class TutorPortal(http.Controller, PortalMixin):
         next_session = request.env['class.schedule.occurrence'].sudo().search([
             ('course_id', '=', course.id),
             ('lesson_status', 'not in', ['cancelled', 'completed']),
-            ('start_datetime', '>=', datetime.utcnow()),
-        ], order='start_datetime asc', limit=1)
+            *request.env['virtual.classroom.service'].lesson_not_over_domain(),
+        ], order='start_datetime asc', limit=10)
+        next_session = request.env['virtual.classroom.service'].order_lessons_for_now(next_session)[:1]
 
         enrolled_students = course.enrollment_ids.filtered(lambda e: e.status == 'active')
         active_enrollments = course.enrollment_ids.filtered(lambda e: e.status == 'active')

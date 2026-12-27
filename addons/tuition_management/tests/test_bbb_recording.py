@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlparse
 import requests
 
 from odoo import fields
-from odoo.exceptions import AccessError
+from odoo.exceptions import AccessError, UserError
 from odoo.tests.common import HttpCase, TransactionCase, new_test_user, tagged
 
 from odoo.addons.tuition_management.services.virtual_classroom_service import (
@@ -164,6 +164,7 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         self.assertEqual(create['record'], 'true')
         self.assertEqual(create['autoStartRecording'], 'true')
         self.assertEqual(create['allowStartStopRecording'], 'false')
+        self.assertEqual(create['guestPolicy'], 'ALWAYS_ACCEPT')  # no lobby
         self.assertEqual(create['meta_tuition_occurrence_id'], str(occ.id))
         self.assertEqual(create['meta_tuition_course_id'], str(self.course.id))
         session = self.S(occ)
@@ -560,6 +561,89 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         arch = self.env.ref('tuition_management.view_virtual_classroom_session_list').arch
         self.assertIn('js_class="virtual_class_list"', arch)
 
+    def test_portal_keeps_lesson_until_it_is_over(self):
+        """A lesson stays on the portal home pages (with Join / Start) while
+        it runs and up to 30 minutes after its scheduled end, so a student
+        or tutor whose connection dropped can get back in."""
+        now = fields.Datetime.now()
+        Occ = self.env['class.schedule.occurrence']
+
+        def lesson(name, start_min, length_min=60):
+            start = now + timedelta(minutes=start_min)
+            return Occ.create({'name': name, 'course_id': self.course.id, 'start_datetime': start,
+                               'stop_datetime': start + timedelta(minutes=length_min)})
+
+        future = lesson('Later today', 120)
+        running = lesson('Running', -20)
+        overrun = lesson('Just ended', -80)       # ended 20 min ago
+        over = lesson('Long over', -100)          # ended 40 min ago
+        found = Occ.search([('course_id', '=', self.course.id)]
+                           + self.service.lesson_not_over_domain(), order='start_datetime asc')
+        self.assertEqual(found & (future | running | overrun | over), overrun | running | future)
+        self.assertEqual(found[:1], overrun, 'The lesson in progress comes first')
+
+    def test_back_to_back_lessons_pick_the_current_one(self):
+        now = fields.Datetime.now()
+        Occ = self.env['class.schedule.occurrence']
+
+        def lesson(name, start_min, length_min=60):
+            start = now + timedelta(minutes=start_min)
+            return Occ.create({'name': name, 'course_id': self.course.id, 'start_datetime': start,
+                               'stop_datetime': start + timedelta(minutes=length_min)})
+
+        def first(*lessons):
+            return self.service.order_lessons_for_now(Occ.browse([l.id for l in lessons]))[:1]
+
+        # A 5:00-6:00 and B 6:00-7:00, now 6:10: B (running), not A (just ended).
+        a, b = lesson('A', -70), lesson('B', -10)
+        self.assertEqual(first(a, b), b)
+        # A ended 10 min ago, C starts in 10 min: C (starting soon).
+        c = lesson('C', 10)
+        self.assertEqual(first(a, c), c)
+        # A ended 10 min ago, D starts in 2 hours: A (rejoin an overrunning class).
+        d = lesson('D', 120)
+        self.assertEqual(first(a, d), a)
+        # Still in A (ends in 5 min), B starts in 5 min: A until it ends.
+        a2, b2 = lesson('A2', -55), lesson('B2', 5)
+        self.assertEqual(first(a2, b2), a2)
+        # Overlapping: the later-started running class.
+        e = lesson('E', -30)
+        self.assertEqual(first(lesson('Early', -50), e), e)
+
+    def test_tutor_previous_current_next_slots(self):
+        now = fields.Datetime.now()
+        Occ = self.env['class.schedule.occurrence']
+        tutor = self.env['tutor.profile'].create({'name': 'Slot Tutor', 'email': 'slot.tutor@example.com'})
+
+        def lesson(name, start_min, length_min=60, **extra):
+            start = now + timedelta(minutes=start_min)
+            return Occ.create(dict({'name': name, 'course_id': self.course.id, 'tutor_id': tutor.id,
+                                    'start_datetime': start,
+                                    'stop_datetime': start + timedelta(minutes=length_min)}, **extra))
+
+        lesson('Two days ago', -48 * 60)
+        lesson('Earlier today', -6 * 60)
+        previous = lesson('Previous', -70)               # ended 10 min ago
+        current = lesson('Current', -10)
+        nxt = lesson('Next', 50)
+        lesson('Later', 3 * 60)
+        lesson('Cancelled next', 20, lesson_status='cancelled')
+        lesson('Next week', 7 * 24 * 60)
+        slots = self.service.tutor_lesson_slots(tutor)
+        self.assertEqual((slots['previous'], slots['current'], slots['next']), (previous, current, nxt))
+
+        # No time limit: last class 2 days ago, next one in a week.
+        quiet = self.env['tutor.profile'].create({'name': 'Quiet Tutor', 'email': 'quiet.tutor@example.com'})
+
+        def quiet_lesson(name, days):
+            start = now + timedelta(days=days)
+            return Occ.create({'name': name, 'course_id': self.course.id, 'tutor_id': quiet.id,
+                               'start_datetime': start, 'stop_datetime': start + timedelta(hours=1)})
+
+        old, far = quiet_lesson('Old', -2), quiet_lesson('Far', 7)
+        slots = self.service.tutor_lesson_slots(quiet)
+        self.assertEqual((slots['previous'], slots['current'], slots['next']), (old, Occ.browse(), far))
+
     def test_restart_keeps_first_start_and_moves_last_start(self):
         occ = self._lesson('Live', days_ago=0, recorded=False)
         with patch(BBB_GET, side_effect=FakeBBB()):
@@ -653,6 +737,79 @@ class TestClassJoinLog(RecordingFixtures, TransactionCase):
         self.assertEqual(by_role['student'].person_name, 'Join Student')
         self.assertTrue(all(log.joined_at and log.provider == 'bbb' for log in logs))
         self.assertTrue(all(log.meeting_id == meeting for log in logs))
+
+    def test_student_first_goes_straight_in(self):
+        """No waiting for the tutor: a student who joins first opens the
+        class and goes straight in; the class is listed as started."""
+        fake = FakeBBB()
+        with patch(BBB_GET, side_effect=fake):
+            url = self.service.get_student_join_url(self.occ, self.student)
+        self.assertIn('/join?', url)
+        self.assertIn('guest=false', url)
+        self.assertEqual(len(fake.actions('create')), 1)
+        session = self.S(self.occ)
+        self.assertTrue(session.started_at and session.last_started_at)
+        self.assertEqual(self._logs().role, 'student')
+
+    def test_student_reopens_closed_bbb_room(self):
+        """Odoo still has the course room as "ready" after BBB closed it: the
+        student's Join reopens it (create) instead of sending them to a room
+        that no longer exists."""
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            meeting = self.service.start_meeting(self.occ, 'bbb')
+        self.assertEqual(meeting.state, 'ready')
+        fake = FakeBBB()  # getMeetingInfo: notFound — BBB closed the room
+        with patch(BBB_GET, side_effect=fake):
+            url = self.service.get_student_join_url(self.occ, self.student)
+        self.assertEqual(len(fake.actions('create')), 1, 'Room reopened')
+        self.assertIn('/join?', url)
+
+    def test_finished_lesson_cannot_be_reopened(self):
+        """A lesson marked completed whose time (+ grace) is over is not
+        restarted (and recorded again) by an old Join / Start link."""
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            self.service.start_meeting(self.occ, 'bbb')
+        now = fields.Datetime.now()
+        self.occ.write({'lesson_status': 'completed',
+                        'start_datetime': now - timedelta(hours=3),
+                        'stop_datetime': now - timedelta(hours=2)})
+        fake = FakeBBB()  # BBB closed the room
+        with patch(BBB_GET, side_effect=fake):
+            with self.assertRaises(UserError):
+                self.service.get_student_join_url(self.occ, self.student)
+            with self.assertRaises(UserError):
+                self.service.start_meeting(self.occ, 'bbb')
+        self.assertFalse(fake.actions('create'))
+
+    def test_class_marked_completed_midway_can_be_reopened(self):
+        """Attendance saved early marks the lesson completed; if the room
+        then drops out while the class is still in its time, the tutor and
+        the student can reopen it."""
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            self.service.start_meeting(self.occ, 'bbb')
+        self.occ.lesson_status = 'completed'
+        fake = FakeBBB()  # BBB closed the room midway
+        with patch(BBB_GET, side_effect=fake):
+            url = self.service.get_student_join_url(self.occ, self.student)
+            self.service.start_meeting(self.occ, 'bbb')
+        self.assertIn('/join?', url)
+        self.assertTrue(fake.actions('create'), 'Room reopened')
+
+    def test_student_joins_open_bbb_room_without_recreating_it(self):
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            self.service.start_meeting(self.occ, 'bbb')
+        open_room = MagicMock(status_code=200, text=(
+            '<response><returncode>SUCCESS</returncode><hasBeenForciblyEnded>false</hasBeenForciblyEnded>'
+            '<participantCount>1</participantCount><duration>120</duration></response>'))
+        calls = []
+
+        def bbb(url, **kw):
+            calls.append(url.split('/api/')[1].split('?')[0])
+            return open_room
+        with patch(BBB_GET, side_effect=bbb):
+            url = self.service.get_student_join_url(self.occ, self.student)
+        self.assertEqual(calls, ['getMeetingInfo'])
+        self.assertIn('/join?', url)
 
     def test_staff_start_is_logged_as_staff(self):
         with patch(BBB_GET, side_effect=FakeBBB()):
@@ -757,3 +914,106 @@ class TestBBBRecordingPortal(RecordingFixtures, HttpCase):
         self.assertIn(watch.status_code, (302, 303))
         self.assertNotIn('playback', watch.headers['Location'])
         self.assertEqual(fake.calls, [])
+
+
+@tagged('post_install', '-at_install')
+class TestPortalLessonInProgress(RecordingFixtures, HttpCase):
+    """The portal keeps a lesson that has started (and not yet ended) on the
+    home pages, with its Join / Start button."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._setup_fixtures()
+        grade = cls.env['grade.master'].create({'name': 'In Progress Grade'})
+        cls.student = cls.env['student.profile'].create({
+            'name': 'Late Student', 'grade_id': grade.id, 'email': 'late.student@example.com'})
+        cls.student_user = new_test_user(cls.env, login='late_student', groups='base.group_portal',
+                                         partner_id=cls.student.partner_id.id)
+        cls.env['course.enrollment'].create({'course_id': cls.course.id, 'student_id': cls.student.id})
+        cls.course.tutor_id = cls.tutor
+        start = fields.Datetime.now() - timedelta(minutes=20)
+        cls.running = cls.env['class.schedule.occurrence'].create({
+            'name': 'Running lesson', 'course_id': cls.course.id, 'tutor_id': cls.tutor.id,
+            'start_datetime': start, 'stop_datetime': start + timedelta(hours=1)})
+
+    def test_student_home_shows_running_lesson_with_join(self):
+        self.authenticate('late_student', 'late_student')
+        page = self.url_open('/my')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('tm-slot tm-slot-current', page.text, 'Running class is highlighted')
+        self.assertIn('/my/student/lesson/%s/join-class' % self.running.id, page.text)
+
+    def test_student_back_to_back_classes_of_different_subjects(self):
+        # Maths ended 5 min ago, English running now, Science next week.
+        now = fields.Datetime.now()
+        Occ = self.env['class.schedule.occurrence']
+        english = self.env['course.master'].create({'name': 'English B2B', 'virtual_provider_default': 'bbb'})
+        science = self.env['course.master'].create({'name': 'Science B2B', 'virtual_provider_default': 'zoom'})
+        for course in (english, science):
+            self.env['course.enrollment'].create({'course_id': course.id, 'student_id': self.student.id})
+
+        def lesson(course, start_min, name):
+            start = now + timedelta(minutes=start_min)
+            return Occ.create({'name': name, 'course_id': course.id, 'start_datetime': start,
+                               'stop_datetime': start + timedelta(minutes=60)})
+
+        self.running.unlink()
+        maths = lesson(self.course, -65, 'Maths')
+        eng = lesson(english, -5, 'English')
+        sci = lesson(science, 7 * 24 * 60, 'Science')
+        slots = self.env['virtual.classroom.service'].student_lesson_slots(
+            (self.course | english | science).ids)
+        self.assertEqual((slots['previous'], slots['current'], slots['next']), (maths, eng, sci))
+
+        self.authenticate('late_student', 'late_student')
+        page = self.url_open('/my').text
+        for occ in (maths, eng, sci):  # Maths can still be rejoined (ended 5 min ago)
+            self.assertIn('/my/student/lesson/%s/join-class' % occ.id, page)
+        # Science has a Join button both in the card's Next slot and in its
+        # Upcoming Sessions row.
+        self.assertGreaterEqual(page.count('/my/student/lesson/%s/join-class' % sci.id), 2)
+        self.assertNotIn('Waiting Room', page)
+        self.assertIn('Join Class', page)
+
+    def test_tutor_pages_show_running_lesson_with_start(self):
+        self.authenticate('rec_tutor', 'rec_tutor')
+        course_page = self.url_open('/my/tutor/courses/%s' % self.course.id)
+        self.assertEqual(course_page.status_code, 200)
+        self.assertIn('/my/tutor/lesson/%s/start-class' % self.running.id, course_page.text)
+        home = self.url_open('/my')
+        self.assertEqual(home.status_code, 200)
+        self.assertIn('/my/tutor/lesson/%s/start-class' % self.running.id, home.text)
+        self.assertIn('tm-slot tm-slot-current', home.text, 'Running class is highlighted')
+        self.assertIn('No upcoming class scheduled.', home.text)
+
+    def test_tutor_card_rejoins_class_marked_completed_midway(self):
+        """Attendance saved during the class marks it completed: the card
+        still offers Start / Rejoin while it runs, Completed once it's over."""
+        self.authenticate('rec_tutor', 'rec_tutor')
+        self.running.lesson_status = 'completed'
+        home = self.url_open('/my')
+        self.assertIn('/my/tutor/lesson/%s/start-class' % self.running.id, home.text)
+        now = fields.Datetime.now()
+        self.running.write({'start_datetime': now - timedelta(hours=3),
+                            'stop_datetime': now - timedelta(hours=2)})
+        home = self.url_open('/my')
+        self.assertNotIn('/my/tutor/lesson/%s/start-class' % self.running.id, home.text)
+        self.assertIn('Completed', home.text)
+
+    def test_tutor_previous_slot_rejoin_only_while_it_may_run_over(self):
+        self.authenticate('rec_tutor', 'rec_tutor')
+        Occ = self.env['class.schedule.occurrence']
+        now = fields.Datetime.now()
+        self.running.write({'start_datetime': now + timedelta(days=1),
+                            'stop_datetime': now + timedelta(days=1, hours=1)})
+        just_ended = Occ.create({'name': 'Just ended', 'course_id': self.course.id, 'tutor_id': self.tutor.id,
+                                 'start_datetime': now - timedelta(minutes=70),
+                                 'stop_datetime': now - timedelta(minutes=10)})
+        home = self.url_open('/my')
+        self.assertIn('/my/tutor/lesson/%s/start-class' % just_ended.id, home.text)
+        just_ended.write({'start_datetime': now - timedelta(days=3),
+                          'stop_datetime': now - timedelta(days=3, hours=-1)})
+        home = self.url_open('/my')
+        self.assertNotIn('/my/tutor/lesson/%s/start-class' % just_ended.id, home.text)
+        self.assertIn('Ended', home.text)

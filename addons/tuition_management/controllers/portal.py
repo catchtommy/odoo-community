@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 import pytz
-from odoo import http, fields
+from odoo import http
 from odoo.http import request
 from odoo.addons.portal.controllers.portal import CustomerPortal
 from datetime import timedelta
@@ -51,6 +51,20 @@ class TuitionPortal(CustomerPortal, PortalMixin):
     # DASHBOARD / HOME
     # ──────────────────────────────────────────────
 
+    def _lesson_slot_values(self, slots):
+        """Template values for the Previous / Current / Next class card."""
+        slot_times = {}
+        for lesson in slots.values():
+            if lesson:
+                slot_times[lesson.id] = '%s – %s' % (
+                    self._fmt_dt(lesson.start_datetime, '%a %d %b, %H:%M'),
+                    self._fmt_dt(lesson.stop_datetime, '%H:%M %Z') if lesson.stop_datetime else '')
+        return {
+            'lesson_slots': slots,
+            'slot_times': slot_times,
+            'previous_rejoinable': request.env['virtual.classroom.service'].lesson_rejoinable(slots['previous']),
+        }
+
     @http.route(['/my', '/my/home', '/my/dashboard'], type='http', auth='user', website=True)
     def home(self, **kw):
         partner = request.env.user.partner_id
@@ -84,18 +98,11 @@ class TuitionPortal(CustomerPortal, PortalMixin):
             present_sessions = request.env['attendance.record'].sudo().search_count([
                 ('student_id', '=', student.id), ('status', '=', 'present')])
             attendance_rate = ('%d%%' % round(present_sessions * 100 / total_sessions)) if total_sessions else '—'
-            # Next upcoming session for the student dashboard card
-            next_session = request.env['class.schedule.occurrence'].sudo().search([
-                ('course_id', 'in', course_ids),
-                ('lesson_status', '=', 'scheduled'),
-                ('start_datetime', '>=', fields.Datetime.now()),
-            ], order='start_datetime asc', limit=1)
-            next_session_live = bool(next_session and next_session.virtual_meeting_id
-                                     and next_session.virtual_meeting_id.state == 'ready')
-            next_session_dt_str = (
-                self._fmt_dt(next_session.start_datetime, '%a %d %b %Y, %H:%M %Z')
-                if next_session else '—'
-            )
+            # Previous / current / next class across the student's courses
+            # (back-to-back classes of different subjects): the student picks
+            # which one to join.
+            values.update(self._lesson_slot_values(
+                request.env['virtual.classroom.service'].student_lesson_slots(course_ids)))
             start_of_week = today - timedelta(days=today.weekday())
             end_of_week = start_of_week + timedelta(days=6)
             week_start_utc, week_end_utc = self._tz_date_bounds(start_of_week, end_of_week)
@@ -107,8 +114,9 @@ class TuitionPortal(CustomerPortal, PortalMixin):
             upcoming_sessions = request.env['class.schedule.occurrence'].sudo().search([
                 ('course_id', 'in', course_ids),
                 ('lesson_status', '=', 'scheduled'),
-                ('start_datetime', '>=', fields.Datetime.now()),
-            ], order='start_datetime asc', limit=5)
+                *request.env['virtual.classroom.service'].lesson_not_over_domain(),
+            ], order='start_datetime asc', limit=15)
+            upcoming_sessions = request.env['virtual.classroom.service'].order_lessons_for_now(upcoming_sessions)[:5]
             session_times = {}
             for session in upcoming_sessions:
                 session_times[session.id] = self._fmt_dt(session.start_datetime, '%a %d %b, %H:%M %Z')
@@ -122,9 +130,6 @@ class TuitionPortal(CustomerPortal, PortalMixin):
                 'recent_courses': enrollments[:5],
                 'upcoming_assignments': assignments[:5],
                 'today': today,
-                'next_session': next_session,
-                'next_session_live': next_session_live,
-                'next_session_dt_str': next_session_dt_str,
                 'week_lesson_count': week_lesson_count,
                 'upcoming_sessions': upcoming_sessions,
                 'session_times': session_times,
@@ -153,13 +158,18 @@ class TuitionPortal(CustomerPortal, PortalMixin):
             _, next_week_end_utc = self._tz_date_bounds(today + timedelta(days=7), today + timedelta(days=7))
             upcoming_lessons = request.env['class.schedule.occurrence'].sudo().search([
                 ('tutor_id', '=', tutor.id),
-                ('start_datetime', '>=', fields.Datetime.now()),
+                *request.env['virtual.classroom.service'].lesson_not_over_domain(),
                 ('start_datetime', '<=', next_week_end_utc),
-            ], order='start_datetime asc', limit=10)
+            ], order='start_datetime asc', limit=20)
+            # Running / starting-soon classes first, then later ones.
+            upcoming_lessons = request.env['virtual.classroom.service'].order_lessons_for_now(upcoming_lessons)[:10]
             # Pre-format lesson times in the tutor's timezone for the template
             lesson_times = {}
             for lesson in upcoming_lessons:
                 lesson_times[lesson.id] = self._fmt_dt(lesson.start_datetime, '%a %d %b %Y, %H:%M %Z')
+            # Previous / current / next class (home page card).
+            values.update(self._lesson_slot_values(
+                request.env['virtual.classroom.service'].tutor_lesson_slots(tutor)))
             values.update({
                 'tutor': tutor,
                 'tutor_course_count': len(courses),
@@ -195,8 +205,9 @@ class TuitionPortal(CustomerPortal, PortalMixin):
             next_session = request.env['class.schedule.occurrence'].sudo().search([
                 ('course_id', 'in', all_course_ids),
                 ('lesson_status', '=', 'scheduled'),
-                ('start_datetime', '>=', fields.Datetime.now()),
-            ], order='start_datetime asc', limit=1)
+                *request.env['virtual.classroom.service'].lesson_not_over_domain(),
+            ], order='start_datetime asc', limit=10)
+            next_session = request.env['virtual.classroom.service'].order_lessons_for_now(next_session)[:1]
             next_session_dt_str = (
                 self._fmt_dt(next_session.start_datetime, '%a %d %b %Y, %H:%M %Z')
                 if next_session else '—'

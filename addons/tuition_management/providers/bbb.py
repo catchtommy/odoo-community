@@ -75,6 +75,9 @@ class BBBProvider(VirtualClassroomProvider):
             'meetingID': meeting_id,
             'password': password,
             'redirect': 'true',
+            # Odoo users are known people, never BBB "guests" (who can be
+            # held in the guest lobby).
+            'guest': 'false',
         }
         if user_id:
             # Ties the person in BBB's own reports to their Odoo profile
@@ -115,6 +118,10 @@ class BBBProvider(VirtualClassroomProvider):
                 'record': 'true',
                 'autoStartRecording': 'true',
                 'allowStartStopRecording': 'false',
+                # Students go straight in: no guest lobby waiting for a
+                # moderator to approve them, whatever the BBB server's own
+                # default guest policy is.
+                'guestPolicy': 'ALWAYS_ACCEPT',
                 'meta_%s' % META_OCCURRENCE: occurrence.id,
                 'meta_%s' % META_COURSE: occurrence.course_id.id,
             }), timeout=20)
@@ -227,6 +234,20 @@ class BBBProvider(VirtualClassroomProvider):
             return fresh_id
         _logger.warning('Could not end BBB room %s to set it up for a new lesson; keeping it.', meeting_id)
         return meeting_id
+
+    def is_room_open(self, meeting):
+        """Whether the course room is open on the BBB server right now (a
+        student can join it as is). BBB closes a room after the class, while
+        Odoo still has it as "ready", so it must be reopened (create) before
+        anyone can join. If BBB can't be asked, assume open (as before)."""
+        payload = meeting.provider_payload or {}
+        meeting_id = payload.get('meetingID') or meeting.meeting_id
+        if not meeting_id:
+            return False
+        info = self._live_meeting_info(meeting_id)
+        if info is None:
+            return True
+        return info['exists'] and not info['ended']
 
     def _live_meeting_info(self, meeting_id):
         """{'exists', 'ended', 'duration', 'participants', 'occurrence_id'}

@@ -73,4 +73,4 @@ class VirtualClassroomPortal(http.Controller, PortalMixin):
             url = request.env['virtual.classroom.service'].get_student_join_url(occurrence, student)
         except (AccessError, UserError) as exc:
             return self._redirect_with_error(fallback, exc)
-        return request.redirect(url, local=False)
+        return request.redirect(url or fallback, local=not bool(url))

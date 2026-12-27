@@ -72,7 +72,7 @@ class StudentPortal(http.Controller, PortalMixin):
             except Exception:
                 date_str = str(occ.start_datetime) if occ.start_datetime else ''
                 time_str = ''
-            # Determine session live-state for student waiting-room logic
+            # Whether the class room is already open (Live Now badge)
             # One room per course — check course-level meeting, not occurrence-level
             meeting = occ.virtual_meeting_id
             if not (meeting and meeting.state == 'ready'):

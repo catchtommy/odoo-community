@@ -79,8 +79,8 @@
                             </a>
                         </t>
                         <t t-else="">
-                            <a t-attf-href="/my/student/lesson/#{next_session.id}/join-class" target="_blank" class="tm-btn tm-btn-outline" title="You will enter a waiting room until the tutor starts">
-                                <i class="fa fa-sign-in"/> Join (Waiting Room)
+                            <a t-attf-href="/my/student/lesson/#{next_session.id}/join-class" target="_blank" class="tm-btn tm-btn-outline">
+                                <i class="fa fa-video-camera"/> Join Class
                             </a>
                         </t>
                     </div>
