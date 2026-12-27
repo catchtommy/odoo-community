@@ -342,15 +342,16 @@ class TutorPortal(http.Controller, PortalMixin):
     def portal_tutor_recordings(self, **kw):
         tutor = self._get_tutor()
         service = request.env['virtual.classroom.service'].sudo()
-        lessons = service.tutor_recording_lessons(tutor)
-        if not lessons:
+        sessions = service.tutor_recording_sessions(tutor)
+        if not sessions:
             if kw.get('vc_error'):
                 return request.redirect('/my/tutor/courses?vc_error=%s' % url_quote_plus(kw['vc_error']))
             return request.redirect('/my/tutor/courses')
 
         course_groups = []
         by_course = {}
-        for occ in lessons.sorted(lambda o: o.start_datetime, reverse=True):
+        for session in sessions.sorted(lambda s: s.occurrence_id.start_datetime, reverse=True):
+            occ = session.occurrence_id
             group = by_course.get(occ.course_id.id)
             if group is None:
                 group = {'course': occ.course_id, 'lessons': []}
@@ -367,7 +368,7 @@ class TutorPortal(http.Controller, PortalMixin):
             if occ.start_datetime and occ.stop_datetime:
                 minutes = int((occ.stop_datetime - occ.start_datetime).total_seconds() // 60)
             group['lessons'].append({
-                'occ': occ, 'date_str': date_str, 'time_str': time_str, 'minutes': minutes,
+                'session': session, 'occ': occ, 'date_str': date_str, 'time_str': time_str, 'minutes': minutes,
             })
         course_groups.sort(key=lambda g: (g['course'].name or '').lower())
 
@@ -381,19 +382,19 @@ class TutorPortal(http.Controller, PortalMixin):
             'page_name': 'tutor_recordings',
         })
 
-    @http.route(['/my/tutor/recordings/<int:occurrence_id>/watch'], type='http',
+    @http.route(['/my/tutor/recordings/<int:session_id>/watch'], type='http',
                 auth='user', website=True)
-    def portal_tutor_recording_watch(self, occurrence_id, **kw):
+    def portal_tutor_recording_watch(self, session_id, **kw):
         tutor = self._get_tutor()
         service = request.env['virtual.classroom.service'].sudo()
-        occurrence = request.env['class.schedule.occurrence'].sudo().browse(occurrence_id)
-        allowed = bool(tutor) and occurrence.exists() and bool(
-            occurrence.search_count(
-                [('id', '=', occurrence.id)] + service._tutor_recording_domain(tutor), limit=1))
+        session = request.env['virtual.classroom.session'].sudo().browse(session_id)
+        allowed = bool(tutor) and session.exists() and bool(
+            session.search_count(
+                [('id', '=', session.id)] + service._tutor_recording_domain(tutor), limit=1))
         recording = False
         message = 'Recording not available.'
         if allowed:
-            recording, message = service.resolve_recording(occurrence)
+            recording, message = service.resolve_recording(session)
         if recording:
             return request.redirect(recording.playback_url, local=False)
         return request.redirect('/my/tutor/recordings?vc_error=%s' % url_quote_plus(message))

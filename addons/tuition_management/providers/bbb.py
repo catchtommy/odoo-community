@@ -69,13 +69,18 @@ class BBBProvider(VirtualClassroomProvider):
         checksum = hashlib.sha1((action + query + secret).encode('utf-8')).hexdigest()
         return '%s/bigbluebutton/api/%s?%s&checksum=%s' % (server_url, action, query, checksum)
 
-    def _join_url(self, meeting_id, password, full_name):
-        return self._api_url('join', {
+    def _join_url(self, meeting_id, password, full_name, user_id=None):
+        params = {
             'fullName': full_name or 'Participant',
             'meetingID': meeting_id,
             'password': password,
             'redirect': 'true',
-        })
+        }
+        if user_id:
+            # Ties the person in BBB's own reports to their Odoo profile
+            # (e.g. tutor-12, student-34, staff-5).
+            params['userID'] = user_id
+        return self._api_url('join', params)
 
     def _room_duration(self, occurrence):
         """Minutes the BBB room may run: the lesson's scheduled length plus
@@ -149,21 +154,21 @@ class BBBProvider(VirtualClassroomProvider):
             },
         }
 
-    def get_attendee_url(self, meeting, display_name):
+    def get_attendee_url(self, meeting, display_name, user_id=None):
         payload = meeting.provider_payload or {}
         meeting_id = payload.get('meetingID') or meeting.meeting_id
         password = payload.get('attendeePW') or 'att-%s' % meeting.occurrence_id.id
         if not meeting_id or not password:
             return meeting.join_url
-        return self._join_url(meeting_id, password, display_name)
+        return self._join_url(meeting_id, password, display_name, user_id)
 
-    def get_moderator_url(self, meeting, display_name):
+    def get_moderator_url(self, meeting, display_name, user_id=None):
         payload = meeting.provider_payload or {}
         meeting_id = payload.get('meetingID') or meeting.meeting_id
         password = payload.get('moderatorPW') or 'mod-%s' % meeting.occurrence_id.id
         if not meeting_id or not password:
             return meeting.host_url or meeting.moderator_url
-        return self._join_url(meeting_id, password, display_name)
+        return self._join_url(meeting_id, password, display_name, user_id)
 
     def cancel_meeting(self, meeting):
         """Actually end the room on the BBB server (kicking anyone still in
@@ -260,21 +265,25 @@ class BBBProvider(VirtualClassroomProvider):
     # Always narrow lookups — one lesson or one recording per call — never a
     # scan of the server's recordings, so BBB isn't loaded by Odoo.
 
-    def find_recordings(self, meeting_id, occurrence_id):
-        """Published recordings made in one room (meetingID). The lesson's
-        metadata filter is sent too, but some BBB servers ignore it and don't
-        keep custom metadata at all, so the caller decides which of these
-        belong to the lesson. Raises BBBRecordingLookupError if BBB can't be
-        asked."""
-        if not meeting_id:
+    def find_recordings(self, meeting_ids, occurrence_id):
+        """Published recordings made in the given rooms (one meetingID or a
+        list of them — BBB takes them comma-separated in one call). The
+        lesson's metadata filter is sent too, but some BBB servers ignore it
+        and don't keep custom metadata at all, so the caller decides which of
+        these belong to the lesson. Raises BBBRecordingLookupError if BBB
+        can't be asked."""
+        if isinstance(meeting_ids, str):
+            meeting_ids = [meeting_ids]
+        meeting_ids = [m for m in (meeting_ids or []) if m]
+        if not meeting_ids:
             return []
         recordings = self._get_recordings({
-            'meetingID': meeting_id,
+            'meetingID': ','.join(meeting_ids),
             'meta_%s' % META_OCCURRENCE: occurrence_id,
             'state': 'published',
         })
         return [rec for rec in recordings
-                if rec['meeting_id'] == meeting_id and rec['published'] and rec['playback_url']]
+                if rec['meeting_id'] in meeting_ids and rec['published'] and rec['playback_url']]
 
     def get_recording(self, record_id):
         """The recording under record_id, or None if BBB doesn't have it (any

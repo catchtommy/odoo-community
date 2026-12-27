@@ -15,10 +15,10 @@ class VirtualClassroomProvider:
     def create_or_get_meeting(self, meeting):
         raise NotImplementedError
 
-    def get_attendee_url(self, meeting, display_name):
+    def get_attendee_url(self, meeting, display_name, user_id=None):
         return meeting.join_url
 
-    def get_moderator_url(self, meeting, display_name):
+    def get_moderator_url(self, meeting, display_name, user_id=None):
         return meeting.host_url or meeting.moderator_url
 
     def cancel_meeting(self, meeting):

@@ -2012,7 +2012,7 @@
                                 <td><t t-esc="ld['time_str']"/></td>
                                 <td><t t-if="ld['minutes']"><t t-esc="ld['minutes']"/> min</t></td>
                                 <td style="text-align:right;">
-                                    <a t-attf-href="/my/tutor/recordings/#{ld['occ'].id}/watch" target="_blank"
+                                    <a t-attf-href="/my/tutor/recordings/#{ld['session'].id}/watch" target="_blank"
                                        class="tm-btn tm-btn-primary tm-btn-sm"><i class="fa fa-play"/> Watch</a>
                                 </td>
                             </tr>

@@ -56,8 +56,7 @@ class VirtualClassroomPortal(http.Controller, PortalMixin):
             service = request.env['virtual.classroom.service']
             # Provider is resolved exclusively from course — never per-session
             provider = occurrence.course_id.virtual_provider_default or 'bbb'
-            meeting = service.start_meeting(occurrence, provider)
-            url = service.get_tutor_start_url(meeting, tutor)
+            url = service.launch_tutor_url(occurrence, provider, tutor=tutor)
         except (AccessError, UserError) as exc:
             return self._redirect_with_error(fallback, exc)
         return request.redirect(url or fallback, local=not bool(url))

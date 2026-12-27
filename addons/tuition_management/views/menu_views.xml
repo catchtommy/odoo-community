@@ -71,7 +71,9 @@
     <menuitem id="menu_tuition_virtual_classroom" name="Virtual Classroom" parent="menu_tuition_root" sequence="35"
               groups="base.group_user"/>
     <menuitem id="menu_tuition_virtual_classroom_meetings" name="Virtual Meetings" parent="menu_tuition_virtual_classroom"
-              action="action_virtual_classroom_meetings" sequence="1" groups="base.group_user"/>
+              action="action_virtual_classroom_classes" sequence="1" groups="base.group_user"/>
+    <menuitem id="menu_tuition_virtual_classroom_rooms" name="Rooms" parent="menu_tuition_virtual_classroom"
+              action="action_virtual_classroom_meetings" sequence="2" groups="base.group_system"/>
 
     <!-- Settings -->
     <menuitem id="menu_tuition_settings" name="Settings" parent="menu_tuition_root" sequence="40"

@@ -366,19 +366,35 @@ class CourseMaster(models.Model):
             'context': {'default_course_id': self.id},
         }
 
+    def _nearest_scheduled_lesson(self):
+        """The scheduled lesson a course-level Start belongs to: the one
+        running now, else the one starting nearest to now (before or after).
+        Not simply the oldest scheduled lesson: an old lesson that was never
+        marked completed would otherwise collect every new class (and its
+        recording and join log)."""
+        self.ensure_one()
+        Occurrence = self.env['class.schedule.occurrence']
+        now = fields.Datetime.now()
+        base = [('course_id', '=', self.id), ('lesson_status', '=', 'scheduled')]
+        previous = Occurrence.search(base + [('start_datetime', '<=', now)],
+                                     order='start_datetime desc, id desc', limit=1)
+        if previous and previous.stop_datetime and previous.stop_datetime > now:
+            return previous
+        upcoming = Occurrence.search(base + [('start_datetime', '>', now)],
+                                     order='start_datetime asc, id asc', limit=1)
+        if not previous or not upcoming:
+            return previous or upcoming
+        return upcoming if upcoming.start_datetime - now <= now - previous.start_datetime else previous
+
     def action_start_virtual_class(self):
         """Start the virtual classroom for this course and open the host URL (admin backend)."""
         self.ensure_one()
         service = self.env['virtual.classroom.service']
         provider = self.virtual_provider_default or 'bbb'
-        occurrence = self.env['class.schedule.occurrence'].search([
-            ('course_id', '=', self.id),
-            ('lesson_status', '=', 'scheduled'),
-        ], order='start_datetime asc', limit=1)
+        occurrence = self._nearest_scheduled_lesson()
         if not occurrence:
             raise UserError("No scheduled lessons found for this course.")
-        meeting = service.start_meeting(occurrence, provider)
-        url = service.get_tutor_start_url(meeting)
+        url = service.launch_tutor_url(occurrence, provider)
         if not url:
             raise UserError("Could not generate a virtual classroom URL.")
         return {

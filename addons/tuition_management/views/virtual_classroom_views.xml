@@ -53,29 +53,6 @@
                         <field name="error_message" readonly="1" nolabel="1"/>
                     </div>
 
-                    <!-- BBB recordings: admins / "View Lesson Recordings" only. One BBB
-                         row is the course's shared room, so this lists the course's
-                         auto-recorded lessons inside the availability window. -->
-                    <div invisible="provider != 'bbb'" groups="tuition_management.group_tuition_recording_view,base.group_system">
-                        <separator string="Recordings"/>
-                        <div class="text-muted mb-2">
-                            Lessons recorded in the last <field name="recording_days" readonly="1" class="oe_inline"/> days.
-                        </div>
-                        <field name="recording_lesson_ids" readonly="1" nolabel="1">
-                            <list create="false" delete="false" default_order="recording_started_at desc"
-                                  no_open="1">
-                                <field name="lesson_time_display" string="Lesson"/>
-                                <field name="tutor_id" string="Teacher"/>
-                                <field name="recording_started_at" string="Recorded"/>
-                                <field name="recording_viewer_tutor_ids" string="Viewers" widget="many2many_tags"/>
-                                <button name="action_watch_recording" type="object" string="Watch"
-                                        class="btn-link" icon="fa-play"/>
-                                <button name="action_edit_recording_viewers" type="object" string="Viewers"
-                                        class="btn-link" icon="fa-users"/>
-                            </list>
-                        </field>
-                    </div>
-
                     <!-- Technical details: system admins only. -->
                     <notebook groups="base.group_system">
                         <page string="Technical" name="technical">
@@ -105,18 +82,17 @@
         </field>
     </record>
 
-    <record id="view_occurrence_recording_viewers_form" model="ir.ui.view">
-        <field name="name">class.schedule.occurrence.recording.viewers.form</field>
-        <field name="model">class.schedule.occurrence</field>
-        <field name="priority">100</field>
+    <record id="view_virtual_classroom_session_viewers_form" model="ir.ui.view">
+        <field name="name">virtual.classroom.session.viewers.form</field>
+        <field name="model">virtual.classroom.session</field>
         <field name="arch" type="xml">
             <form string="Recording Viewers">
                 <sheet>
                     <group>
-                        <field name="name" string="Lesson" readonly="1"/>
+                        <field name="occurrence_id" string="Lesson" readonly="1"/>
                         <field name="course_id" readonly="1"/>
                         <field name="recording_started_at" string="Recorded" readonly="1"/>
-                        <field name="recording_viewer_tutor_ids" string="Recording Viewers" widget="many2many_tags"
+                        <field name="viewer_tutor_ids" string="Recording Viewers" widget="many2many_tags"
                                options="{'no_create': True}"/>
                     </group>
                     <div class="text-muted">
@@ -124,15 +100,175 @@
                     </div>
                 </sheet>
                 <footer>
-                    <button string="Save" type="object" name="action_save_recording_viewers" class="btn-primary"/>
+                    <button string="Save" type="object" name="action_save_viewers" class="btn-primary"/>
                     <button string="Cancel" class="btn-secondary" special="cancel"/>
                 </footer>
             </form>
         </field>
     </record>
 
+    <!-- Virtual Classroom › Virtual Meetings: one row per lesson held online
+         (each class started), newest first. -->
+    <record id="view_virtual_classroom_session_list" model="ir.ui.view">
+        <field name="name">virtual.classroom.session.list</field>
+        <field name="model">virtual.classroom.session</field>
+        <field name="arch" type="xml">
+            <list string="Virtual Classes" create="false" delete="false" edit="false"
+                  default_order="last_started_at desc, id desc">
+                <field name="course_id"/>
+                <field name="occurrence_id" string="Lesson"/>
+                <field name="tutor_id" string="Teacher"/>
+                <field name="provider" string="Platform"/>
+                <field name="started_at" string="Started"/>
+                <field name="last_started_at" string="Last Started"/>
+                <field name="state" string="Room Status" widget="badge" optional="hide"
+                       decoration-success="state == 'ready'"
+                       decoration-danger="state == 'failed'"
+                       decoration-muted="state in ('expired', 'cancelled')"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_virtual_classroom_session_search" model="ir.ui.view">
+        <field name="name">virtual.classroom.session.search</field>
+        <field name="model">virtual.classroom.session</field>
+        <field name="arch" type="xml">
+            <search string="Virtual Classes">
+                <field name="course_id"/>
+                <field name="occurrence_id" string="Lesson"/>
+                <field name="tutor_id" string="Teacher"/>
+                <filter name="bbb" string="BigBlueButton" domain="[('provider', '=', 'bbb')]"/>
+                <filter name="zoom" string="Zoom" domain="[('provider', '=', 'zoom')]"/>
+                <filter name="google_meet" string="Google Meet" domain="[('provider', '=', 'google_meet')]"/>
+                <separator/>
+                <filter name="started" string="Started" date="started_at"/>
+                <group>
+                    <filter name="group_course" string="Course" context="{'group_by': 'course_id'}"/>
+                    <filter name="group_provider" string="Platform" context="{'group_by': 'provider'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <!-- One simple, view-only page per class. -->
+    <record id="view_virtual_classroom_session_form" model="ir.ui.view">
+        <field name="name">virtual.classroom.session.form</field>
+        <field name="model">virtual.classroom.session</field>
+        <field name="arch" type="xml">
+            <form string="Virtual Class" create="false" delete="false" edit="false">
+                <sheet>
+                    <div class="oe_title">
+                        <h2><field name="course_id" readonly="1" options="{'no_open': True}"/></h2>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="occurrence_id" string="Lesson" readonly="1"/>
+                            <field name="tutor_id" string="Teacher" readonly="1"/>
+                            <field name="started_at" string="Started" readonly="1"/>
+                            <field name="last_started_at" string="Last Started" readonly="1"/>
+                        </group>
+                        <group>
+                            <field name="provider" string="Platform" readonly="1"/>
+                            <field name="state" string="Room Status" widget="badge" readonly="1"
+                                   decoration-success="state == 'ready'"
+                                   decoration-danger="state == 'failed'"
+                                   decoration-muted="state in ('expired', 'cancelled')"/>
+                        </group>
+                    </group>
+                    <group invisible="not join_url">
+                        <field name="join_url" string="Join Link" widget="CopyClipboardChar" readonly="1"/>
+                    </group>
+                    <div class="alert alert-danger" role="alert" invisible="state != 'failed' or not error_message">
+                        <field name="error_message" readonly="1" nolabel="1"/>
+                    </div>
+
+                    <!-- BBB recording: admins / "View Lesson Recordings" only. -->
+                    <div invisible="provider != 'bbb'" groups="tuition_management.group_tuition_recording_view,base.group_system">
+                        <separator string="Recording"/>
+                        <field name="recording_in_retention" invisible="1"/>
+                        <div class="text-muted mb-2" invisible="recording_in_retention">
+                            No recording to show: this class wasn't recorded, or it is older than the recording availability window.
+                        </div>
+                        <group invisible="not recording_in_retention">
+                            <group>
+                                <field name="recording_started_at" string="Recorded" readonly="1"/>
+                                <field name="class_minutes" readonly="1"/>
+                            </group>
+                            <group>
+                                <field name="viewer_tutor_ids" string="Recording Viewers" widget="many2many_tags" readonly="1"/>
+                            </group>
+                        </group>
+                        <div class="mb-3" invisible="not recording_in_retention">
+                            <button name="action_watch_recording" type="object" string="Watch Recording"
+                                    class="btn-primary" icon="fa-play"/>
+                            <button name="action_edit_viewers" type="object" string="Edit Viewers"
+                                    class="btn-secondary ms-2" icon="fa-users"/>
+                        </div>
+                    </div>
+
+                    <!-- Join log: who opened this class from Odoo (Start / Join) and
+                         exactly when. Not the lesson's own attendance. -->
+                    <div groups="tuition_management.group_tuition_recording_view,base.group_system">
+                        <separator string="Join Log"/>
+                        <div class="text-muted mb-2">
+                            Each time someone opened this class from Odoo. Leave times aren't available from BBB.
+                        </div>
+                        <field name="join_log_ids" readonly="1" nolabel="1">
+                            <list create="false" delete="false" no_open="1" default_order="joined_at desc">
+                                <field name="joined_at" string="Joined At"/>
+                                <field name="person_name" string="Person"/>
+                                <field name="role" widget="badge"
+                                       decoration-info="role == 'tutor'"
+                                       decoration-success="role == 'student'"
+                                       decoration-muted="role == 'staff'"/>
+                                <field name="bbb_user_id" optional="hide"/>
+                            </list>
+                        </field>
+                    </div>
+
+                    <notebook groups="base.group_system">
+                        <page string="Technical" name="technical">
+                            <group>
+                                <group>
+                                    <field name="meeting_id" string="Room" readonly="1"/>
+                                    <field name="bbb_meeting_id" readonly="1" invisible="provider != 'bbb'"/>
+                                    <field name="bbb_room_ids" readonly="1" invisible="provider != 'bbb'"/>
+                                    <field name="recordings_searched_at" readonly="1" invisible="provider != 'bbb'"/>
+                                </group>
+                            </group>
+                            <field name="recording_ids" readonly="1" invisible="provider != 'bbb'">
+                                <list create="false" delete="false" no_open="1">
+                                    <field name="record_id"/>
+                                    <field name="meeting_id"/>
+                                    <field name="start_time"/>
+                                    <field name="end_time"/>
+                                    <field name="state"/>
+                                    <field name="checked_at"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_virtual_classroom_classes" model="ir.actions.act_window">
+        <field name="name">Virtual Meetings</field>
+        <field name="res_model">virtual.classroom.session</field>
+        <field name="view_mode">list,form</field>
+        <field name="view_ids" eval="[(5, 0, 0),
+            (0, 0, {'view_mode': 'list', 'view_id': ref('view_virtual_classroom_session_list')}),
+            (0, 0, {'view_mode': 'form', 'view_id': ref('view_virtual_classroom_session_form')})]"/>
+        <field name="search_view_id" ref="view_virtual_classroom_session_search"/>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">No virtual classes yet</p>
+            <p>Each lesson started online (from the course, the lesson or the tutor portal) is listed here.</p>
+        </field>
+    </record>
+
     <record id="action_virtual_classroom_meetings" model="ir.actions.act_window">
-        <field name="name">Virtual Classroom Meetings</field>
+        <field name="name">Virtual Classroom Rooms</field>
         <field name="res_model">virtual.classroom.meeting</field>
         <field name="view_mode">list,form</field>
     </record>

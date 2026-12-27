@@ -76,7 +76,8 @@ class FakeBBB:
             for xml in self.recordings:
                 if 'recordID' in params and '<recordID>%s</recordID>' % params['recordID'] not in xml:
                     continue
-                if 'meetingID' in params and '<meetingID>%s</meetingID>' % params['meetingID'] not in xml:
+                if 'meetingID' in params and not any(
+                        '<meetingID>%s</meetingID>' % mid in xml for mid in params['meetingID'].split(',')):
                     continue
                 meta = params.get('meta_tuition_occurrence_id')
                 if self.honour_meta and meta and \
@@ -131,8 +132,13 @@ class RecordingFixtures:
             vals['tutor_id'] = tutor.id
         occ = cls.env['class.schedule.occurrence'].create(vals)
         if recorded:
-            occ.write({'recording_started_at': start, 'bbb_record_meeting_id': meeting_id})
+            cls.S(occ).write({'recording_started_at': start, 'bbb_meeting_id': meeting_id, 'provider': 'bbb'})
         return occ
+
+    @classmethod
+    def S(cls, occ):
+        """The lesson's virtual class session (created on first use)."""
+        return cls.env['virtual.classroom.service']._session(occ)
 
 
 @tagged('post_install', '-at_install')
@@ -145,7 +151,7 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
 
     def _resolve(self, occ, fake):
         with patch(BBB_GET, side_effect=fake):
-            return self.service.resolve_recording(occ)
+            return self.service.resolve_recording(self.S(occ))
 
     # ── Room creation ────────────────────────────────────────────────────
 
@@ -160,19 +166,22 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         self.assertEqual(create['allowStartStopRecording'], 'false')
         self.assertEqual(create['meta_tuition_occurrence_id'], str(occ.id))
         self.assertEqual(create['meta_tuition_course_id'], str(self.course.id))
-        self.assertTrue(occ.recording_started_at)
-        self.assertEqual(occ.bbb_record_meeting_id, create['meetingID'])
+        session = self.S(occ)
+        self.assertTrue(session.recording_started_at)
+        self.assertEqual(session.bbb_meeting_id, create['meetingID'])
+        self.assertEqual(session.provider, 'bbb')
 
     def test_second_start_keeps_first_recording_time(self):
         occ = self._lesson('Live', days_ago=0, recorded=False)
         with patch(BBB_GET, side_effect=FakeBBB()):
             self.service.start_meeting(occ, 'bbb')
-        first = occ.recording_started_at
-        occ.write({'recording_started_at': first - timedelta(minutes=10)})
-        first = occ.recording_started_at
+        session = self.S(occ)
+        session.write({'recording_started_at': session.recording_started_at - timedelta(minutes=10)})
+        first = session.recording_started_at
         with patch(BBB_GET, side_effect=FakeBBB()):
             self.service.start_meeting(occ, 'bbb')
-        self.assertEqual(occ.recording_started_at, first)
+        self.assertEqual(session.recording_started_at, first)
+        self.assertEqual(self.env['virtual.classroom.session'].search_count([('occurrence_id', '=', occ.id)]), 1)
 
     def test_zoom_start_is_not_recorded(self):
         occ = self._lesson('Zoom lesson', days_ago=0, recorded=False)
@@ -189,8 +198,9 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         with patch('odoo.addons.tuition_management.providers.zoom.requests.post', post), \
              patch('odoo.addons.tuition_management.providers.zoom.requests.get', get):
             self.service.start_meeting(occ, 'zoom')
-        self.assertFalse(occ.recording_started_at)
-        self.assertFalse(occ.bbb_record_meeting_id)
+        session = self.env['virtual.classroom.session'].search([('occurrence_id', '=', occ.id)])
+        self.assertFalse(session.recording_started_at)
+        self.assertFalse(session.bbb_meeting_id)
 
     # ── Narrow, on-demand lookups ────────────────────────────────────────
 
@@ -236,7 +246,7 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         # BBB 3.x keeps no custom metadata on recordings.
         occ = self._lesson('L1')
         fake = FakeBBB([_recording_xml('rec-1', 'room-1', None,
-                                       start_ms=self._ms(occ.recording_started_at + timedelta(seconds=1)))],
+                                       start_ms=self._ms(self.S(occ).recording_started_at + timedelta(seconds=1)))],
                        honour_meta=False)
         recording, message = self._resolve(occ, fake)
         self.assertFalse(message)
@@ -248,19 +258,19 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         occ_a = self._lesson('A', days_ago=3)
         occ_b = self._lesson('B', days_ago=1)
         recordings = [
-            _recording_xml('rec-a', 'room-1', None, start_ms=self._ms(occ_a.recording_started_at)),
-            _recording_xml('rec-b', 'room-1', None, start_ms=self._ms(occ_b.recording_started_at)),
+            _recording_xml('rec-a', 'room-1', None, start_ms=self._ms(self.S(occ_a).recording_started_at)),
+            _recording_xml('rec-b', 'room-1', None, start_ms=self._ms(self.S(occ_b).recording_started_at)),
         ]
         rec_a, _msg = self._resolve(occ_a, FakeBBB(recordings, honour_meta=False))
         rec_b, _msg = self._resolve(occ_b, FakeBBB(recordings, honour_meta=False))
         self.assertEqual(rec_a.record_id, 'rec-a')
         self.assertEqual(rec_b.record_id, 'rec-b')
-        self.assertEqual(occ_a.recording_ids.mapped('record_id'), ['rec-a'])
+        self.assertEqual(self.S(occ_a).recording_ids.mapped('record_id'), ['rec-a'])
 
     def test_recording_from_before_the_lesson_started_is_ignored(self):
         occ = self._lesson('L1')
         fake = FakeBBB([_recording_xml('rec-old', 'room-1', None,
-                                       start_ms=self._ms(occ.recording_started_at - timedelta(hours=2)))],
+                                       start_ms=self._ms(self.S(occ).recording_started_at - timedelta(hours=2)))],
                        honour_meta=False)
         recording, message = self._resolve(occ, fake)
         self.assertFalse(recording)
@@ -271,26 +281,121 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         recording, message = self._resolve(occ, FakeBBB())
         self.assertFalse(recording)
         self.assertEqual(message, RECORDING_NOT_AVAILABLE)
-        self.assertFalse(occ.recording_ids)
+        self.assertFalse(self.S(occ).recording_ids)
         # The next click asks BBB again.
         fake = FakeBBB([_recording_xml('rec-1', 'room-1', occ.id)])
         recording, _msg = self._resolve(occ, fake)
         self.assertTrue(recording)
 
+    # ── Lesson restarted in a new room ───────────────────────────────────
+
+    def test_start_keeps_every_room_the_lesson_ran_in(self):
+        occ = self._lesson('Live', days_ago=0, recorded=False)
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            self.service.start_meeting(occ, 'bbb')
+        session = self.S(occ)
+        first_room = session.bbb_meeting_id
+        self.assertEqual(session.bbb_room_ids, ',%s,' % first_room)
+        self.assertTrue(session.last_started_at)
+        # The course room was reset: the next Start gets a new room ID.
+        session.write({'bbb_meeting_id': 'room-old', 'bbb_room_ids': ',room-old,'})
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            self.service.start_meeting(occ, 'bbb')
+        self.assertEqual(session._bbb_room_list(), ['room-old', session.bbb_meeting_id])
+
+    def _restarted_lesson(self):
+        """L1 recorded rec-1 in room-1 (known), then was restarted in room-2
+        after rec-1 ended, which made rec-2."""
+        occ = self._lesson('L1')
+        session = self.S(occ)
+        started = session.recording_started_at
+        rec1 = _recording_xml('rec-1', 'room-1', None, start_ms=self._ms(started))
+        self._resolve(occ, FakeBBB([rec1], honour_meta=False))
+        restart = started + timedelta(hours=1)
+        session.write({'recordings_searched_at': started + timedelta(minutes=50)})  # before the restart
+        session.write({'bbb_meeting_id': 'room-2', 'bbb_room_ids': ',room-1,room-2,',
+                       'last_started_at': restart})
+        rec2 = _recording_xml('rec-2', 'room-2', None, start_ms=self._ms(restart))
+        return occ, [rec1, rec2]
+
+    def test_restart_in_new_room_finds_the_new_recording(self):
+        occ, recordings = self._restarted_lesson()
+        fake = FakeBBB(recordings, honour_meta=False)
+        recording, message = self._resolve(occ, fake)
+        self.assertFalse(message)
+        self.assertEqual(recording.record_id, 'rec-2')
+        self.assertEqual([p['meetingID'] for p in fake.actions('getRecordings')], ['room-1,room-2'])
+        self.assertEqual(sorted(self.S(occ).recording_ids.mapped('record_id')), ['rec-1', 'rec-2'])
+        self.assertEqual(self.S(occ).class_minutes, 90)
+
+    def test_restart_lookup_is_throttled_while_a_recording_is_available(self):
+        occ, recordings = self._restarted_lesson()
+        self._resolve(occ, FakeBBB([recordings[0]], honour_meta=False))  # rec-2 not processed yet
+        fake = FakeBBB(recordings, honour_meta=False)
+        recording, _msg = self._resolve(occ, fake)
+        self.assertEqual(recording.record_id, 'rec-1')
+        self.assertEqual(fake.calls, [], 'Looked up again within the recheck window')
+        self.S(occ).write({'recordings_searched_at': fields.Datetime.now() - timedelta(hours=1)})
+        recording, _msg = self._resolve(occ, fake)
+        self.assertEqual(recording.record_id, 'rec-2')
+
+    def test_restart_after_deleted_recording_looks_up_again(self):
+        occ, recordings = self._restarted_lesson()
+        self.S(occ).recording_ids.write({'state': 'deleted'})
+        recording, message = self._resolve(occ, FakeBBB([recordings[1]], honour_meta=False))
+        self.assertFalse(message)
+        self.assertEqual(recording.record_id, 'rec-2')
+
+    def test_other_lesson_started_later_in_old_room_keeps_its_recording(self):
+        occ, _recordings = self._restarted_lesson()
+        later = self._lesson('L2', days_ago=0, meeting_id='room-1')
+        later_start = self.S(later).recording_started_at
+        fake = FakeBBB([_recording_xml('rec-l2', 'room-1', None, start_ms=self._ms(later_start))],
+                       honour_meta=False)
+        self.S(occ).write({'recordings_searched_at': False})
+        self.S(occ).recording_ids.write({'state': 'deleted'})
+        recording, _msg = self._resolve(occ, fake)
+        self.assertFalse(recording)
+        recording, _msg = self._resolve(later, fake)
+        self.assertEqual(recording.record_id, 'rec-l2')
+
+    def test_course_start_uses_nearest_lesson_not_oldest(self):
+        course = self.env['course.master'].create({'name': 'Nearest', 'virtual_provider_default': 'bbb'})
+        now = fields.Datetime.now()
+
+        def lesson(name, start):
+            return self.env['class.schedule.occurrence'].create({
+                'name': name, 'course_id': course.id,
+                'start_datetime': start, 'stop_datetime': start + timedelta(hours=1)})
+
+        lesson('Leftover', now - timedelta(days=60))
+        past = lesson('Past', now - timedelta(days=4))
+        future = lesson('Future', now + timedelta(days=3))
+        self.assertEqual(course._nearest_scheduled_lesson(), future)
+        future.start_datetime = now + timedelta(days=5)
+        future.stop_datetime = future.start_datetime + timedelta(hours=1)
+        self.assertEqual(course._nearest_scheduled_lesson(), past)
+        running = lesson('Running', now - timedelta(minutes=50))
+        lesson('Soon', now + timedelta(minutes=20))
+        self.assertEqual(course._nearest_scheduled_lesson(), running)
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            course.with_user(self.admin).action_start_virtual_class()
+        self.assertTrue(self.S(running).recording_started_at)
+
     # ── Recordings deleted on BBB ────────────────────────────────────────
 
     def test_deleted_on_bbb_is_marked_and_hidden(self):
         occ = self._lesson('L1')
-        occ.recording_viewer_tutor_ids = self.tutor
+        self.S(occ).viewer_tutor_ids = self.tutor
         recording, _msg = self._resolve(occ, FakeBBB([_recording_xml('rec-1', 'room-1', occ.id)]))
         recording.write({'checked_at': fields.Datetime.now() - timedelta(hours=1)})
-        self.assertIn(occ, self.service.tutor_recording_lessons(self.tutor))
+        self.assertIn(self.S(occ), self.service.tutor_recording_sessions(self.tutor))
 
         gone, message = self._resolve(occ, FakeBBB())  # BBB deleted it
         self.assertFalse(gone)
         self.assertEqual(message, RECORDING_NOT_AVAILABLE)
         self.assertEqual(recording.state, 'deleted')
-        self.assertNotIn(occ, self.service.tutor_recording_lessons(self.tutor))
+        self.assertNotIn(self.S(occ), self.service.tutor_recording_sessions(self.tutor))
 
         fake = FakeBBB()
         _rec, message = self._resolve(occ, fake)
@@ -321,16 +426,16 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         self.env['ir.config_parameter'].sudo().set_param('tuition_management.bbb_recording_days', '7')
         recent = self._lesson('Recent', days_ago=2)
         old = self._lesson('Old', course=self.other_course, days_ago=10)
-        (recent | old).write({'recording_viewer_tutor_ids': [(6, 0, self.tutor.ids)]})
+        (self.S(recent) | self.S(old)).write({'viewer_tutor_ids': [(6, 0, self.tutor.ids)]})
 
-        lessons = self.service.tutor_recording_lessons(self.tutor)
-        self.assertEqual(lessons, recent)
-        self.assertNotIn(self.other_course, lessons.course_id)
-        self.assertTrue(recent.recording_in_retention)
-        self.assertFalse(old.recording_in_retention)
-        Occ = self.env['class.schedule.occurrence']
-        self.assertIn(recent, Occ.search([('recording_in_retention', '=', True)]))
-        self.assertNotIn(old, Occ.search([('recording_in_retention', '=', True)]))
+        sessions = self.service.tutor_recording_sessions(self.tutor)
+        self.assertEqual(sessions, self.S(recent))
+        self.assertNotIn(self.other_course, sessions.course_id)
+        self.assertTrue(self.S(recent).recording_in_retention)
+        self.assertFalse(self.S(old).recording_in_retention)
+        Session = self.env['virtual.classroom.session']
+        self.assertIn(self.S(recent), Session.search([('recording_in_retention', '=', True)]))
+        self.assertNotIn(self.S(old), Session.search([('recording_in_retention', '=', True)]))
 
         fake = FakeBBB([_recording_xml('rec-old', 'room-1', old.id)])
         recording, message = self._resolve(old, fake)
@@ -346,9 +451,9 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
 
     def test_lesson_never_recorded_is_not_listed(self):
         occ = self._lesson('Not recorded', recorded=False)
-        occ.recording_viewer_tutor_ids = self.tutor
-        self.assertNotIn(occ, self.service.tutor_recording_lessons(self.tutor))
-        self.assertFalse(occ.recording_in_retention)
+        self.S(occ).viewer_tutor_ids = self.tutor
+        self.assertNotIn(self.S(occ), self.service.tutor_recording_sessions(self.tutor))
+        self.assertFalse(self.S(occ).recording_in_retention)
 
     # ── Access ───────────────────────────────────────────────────────────
 
@@ -359,11 +464,32 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         with self.assertRaises(AccessError):
             Recording.with_user(self.staff).search([])
         with self.assertRaises(AccessError):
-            occ.with_user(self.staff).write({'recording_viewer_tutor_ids': [(6, 0, self.tutor.ids)]})
+            self.S(occ).with_user(self.staff).write({'viewer_tutor_ids': [(6, 0, self.tutor.ids)]})
+        # Staff see the class list, but not who may watch or the recordings.
+        self.assertIn(self.S(occ), self.env['virtual.classroom.session'].with_user(self.staff).search([]))
+        for field in ('viewer_tutor_ids', 'recording_ids', 'join_log_ids', 'class_minutes'):
+            with self.assertRaises(AccessError):
+                self.S(occ).with_user(self.staff).read([field])
         with self.assertRaises(AccessError):
-            occ.with_user(self.staff).sudo().write({'recording_viewer_tutor_ids': [(6, 0, self.tutor.ids)]})
-        with self.assertRaises(AccessError):
-            occ.with_user(self.staff).action_watch_recording()
+            self.S(occ).with_user(self.staff).action_watch_recording()
+
+    def test_recording_viewers_can_only_change_viewers(self):
+        session = self.S(self._lesson('L1'))
+        for field, value in (('recording_started_at', fields.Datetime.now()),
+                             ('bbb_meeting_id', 'room-x'), ('bbb_room_ids', ',room-x,')):
+            with self.assertRaises(AccessError):
+                session.with_user(self.viewer).write({field: value})
+        session.with_user(self.admin).write({'bbb_meeting_id': 'room-x'})
+        self.assertEqual(session.bbb_meeting_id, 'room-x')
+
+    def test_inactive_tutor_sees_no_recordings(self):
+        occ = self._lesson('L1')
+        self.S(occ).viewer_tutor_ids = self.tutor
+        self.assertTrue(self.service.tutor_recording_sessions(self.tutor))
+        self.tutor.status = 'inactive'
+        self.assertFalse(self.service.tutor_recording_sessions(self.tutor))
+        self.assertFalse(self.env['virtual.classroom.session'].search(
+            self.service._tutor_recording_domain(self.tutor)))
 
     def test_permitted_user_and_admin_can_see_and_assign(self):
         occ = self._lesson('L1')
@@ -371,60 +497,74 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         for user in (self.viewer, self.admin):
             self.assertTrue(self.env['virtual.classroom.recording'].with_user(user).search(
                 [('occurrence_id', '=', occ.id)]))
-            occ.with_user(user).write({'recording_viewer_tutor_ids': [(6, 0, self.tutor.ids)]})
-            self.assertEqual(occ.recording_viewer_tutor_ids, self.tutor)
+            self.S(occ).with_user(user).write({'viewer_tutor_ids': [(6, 0, self.tutor.ids)]})
+            self.assertEqual(self.S(occ).viewer_tutor_ids, self.tutor)
             with patch(BBB_GET, side_effect=FakeBBB()):
-                action = occ.with_user(user).action_watch_recording()
+                action = self.S(occ).with_user(user).action_watch_recording()
             self.assertEqual(action['type'], 'ir.actions.act_url')
             self.assertEqual(action['url'], PLAYBACK % 'rec-1')
 
-    # ── Settings › Virtual Meetings ──────────────────────────────────────
+    # ── Virtual Classroom › Virtual Meetings (one row per class) ─────────
 
-    def _bbb_room(self, course):
-        occ = self._lesson('Room owner', course=course, recorded=False)
-        return self.env['virtual.classroom.meeting'].create({
-            'occurrence_id': occ.id, 'provider': 'bbb', 'state': 'ready', 'meeting_id': 'room-1',
-        })
+    def test_every_started_class_is_listed(self):
+        course = self.env['course.master'].create({'name': 'Listed', 'virtual_provider_default': 'bbb'})
+        now = fields.Datetime.now()
+        lessons = self.env['class.schedule.occurrence'].create([{
+            'name': 'Lesson %s' % i, 'course_id': course.id,
+            'start_datetime': now + timedelta(days=i), 'stop_datetime': now + timedelta(days=i, hours=1),
+        } for i in (1, 2)])
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            for lesson in lessons:
+                self.service.start_meeting(lesson, 'bbb')
+        # One shared BBB room for the course, but a class row per lesson.
+        self.assertEqual(len(lessons.mapped('virtual_meeting_id')), 1)
+        action = self.env.ref('tuition_management.action_virtual_classroom_classes')
+        self.assertEqual(action.res_model, 'virtual.classroom.session')
+        rows = self.env['virtual.classroom.session'].with_user(self.staff).search([('course_id', '=', course.id)])
+        self.assertEqual(rows.occurrence_id, lessons)
+        self.assertTrue(all(r.started_at and r.last_started_at for r in rows))
+        self.assertEqual(rows[0].occurrence_id, lessons[1], 'Newest first')
 
-    def test_virtual_meeting_lists_course_recorded_lessons(self):
-        self.env['ir.config_parameter'].sudo().set_param('tuition_management.bbb_recording_days', '7')
-        room = self._bbb_room(self.course)
+    def test_restart_keeps_first_start_and_moves_last_start(self):
+        occ = self._lesson('Live', days_ago=0, recorded=False)
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            self.service.start_meeting(occ, 'bbb')
+        session = self.S(occ)
+        session.write({'started_at': session.started_at - timedelta(hours=1),
+                       'last_started_at': session.last_started_at - timedelta(hours=1)})
+        first, last = session.started_at, session.last_started_at
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            self.service.start_meeting(occ, 'bbb')
+        self.assertEqual(session.started_at, first)
+        self.assertGreater(session.last_started_at, last)
+
+    def test_viewers_dialog(self):
         recent = self._lesson('Recent')
-        self._lesson('Too old', days_ago=10)
-        self._lesson('Not recorded', recorded=False)
-        self._lesson('Other course', course=self.other_course)
-
-        meeting = room.with_user(self.viewer)
-        self.assertEqual(meeting.recording_lesson_ids, recent)
-        self.assertEqual(meeting.recording_lesson_count, 1)
-        self.assertEqual(meeting.recording_days, 7)
-
-        dialog = recent.with_user(self.viewer).action_edit_recording_viewers()
+        dialog = self.S(recent).with_user(self.viewer).action_edit_viewers()
         self.assertEqual(dialog['target'], 'new')
-        self.assertEqual(dialog['res_id'], recent.id)
-
-    def test_virtual_meeting_recordings_need_permission(self):
-        room = self._bbb_room(self.course)
+        self.assertEqual(dialog['res_model'], 'virtual.classroom.session')
+        self.assertEqual(dialog['res_id'], self.S(recent).id)
         with self.assertRaises(AccessError):
-            room.with_user(self.staff).recording_lesson_ids
-        with self.assertRaises(AccessError):
-            self._lesson('L1').with_user(self.staff).action_edit_recording_viewers()
+            self.S(recent).with_user(self.staff).action_edit_viewers()
 
-    def test_virtual_meeting_form_is_simple(self):
+    def test_class_page_is_simple(self):
         from lxml import etree
 
         def arch_for(user):
-            views = self.env['virtual.classroom.meeting'].with_user(user).get_views([(False, 'form')])
+            views = self.env['virtual.classroom.session'].with_user(user).get_views(
+                [(self.env.ref('tuition_management.view_virtual_classroom_session_form').id, 'form')])
             return etree.fromstring(views['views']['form']['arch'])
 
         staff = arch_for(self.staff)
         self.assertFalse(staff.xpath('//header'), 'No header buttons / status bar')
         self.assertFalse(staff.xpath('//page[@name="technical"]'))
-        self.assertFalse(staff.xpath('//field[@name="recording_lesson_ids"]'))
+        self.assertFalse(staff.xpath('//button[@name="action_watch_recording"]'))
+        self.assertFalse(staff.xpath('//field[@name="join_log_ids"]'))
         self.assertTrue(staff.xpath('//field[@name="join_url"]'))
 
         viewer = arch_for(self.viewer)
-        self.assertTrue(viewer.xpath('//field[@name="recording_lesson_ids"]'))
+        self.assertTrue(viewer.xpath('//button[@name="action_watch_recording"]'))
+        self.assertTrue(viewer.xpath('//field[@name="join_log_ids"]'))
         self.assertFalse(viewer.xpath('//page[@name="technical"]'))
 
         admin = arch_for(self.admin)
@@ -434,9 +574,101 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
     def test_watch_action_reports_not_available(self):
         occ = self._lesson('L1')
         with patch(BBB_GET, side_effect=FakeBBB()):
-            action = occ.with_user(self.viewer).action_watch_recording()
+            action = self.S(occ).with_user(self.viewer).action_watch_recording()
         self.assertEqual(action['tag'], 'display_notification')
         self.assertEqual(action['params']['message'], RECORDING_NOT_AVAILABLE)
+
+
+@tagged('post_install', '-at_install')
+class TestClassJoinLog(RecordingFixtures, TransactionCase):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._setup_fixtures()
+        grade = cls.env['grade.master'].create({'name': 'Join Log Grade'})
+        cls.student = cls.env['student.profile'].create({
+            'name': 'Join Student', 'grade_id': grade.id, 'email': 'join.student@example.com'})
+        cls.env['course.enrollment'].create({
+            'course_id': cls.course.id, 'student_id': cls.student.id, 'status': 'active'})
+        cls.course.tutor_id = cls.tutor
+        cls.occ = cls._lesson('Today', days_ago=0, recorded=False, tutor=cls.tutor)
+
+    def _logs(self):
+        return self.env['virtual.classroom.join.log'].search([('occurrence_id', '=', self.occ.id)])
+
+    def test_tutor_start_and_student_join_are_logged(self):
+        fake = FakeBBB()
+        with patch(BBB_GET, side_effect=fake):
+            service = self.service.with_user(self.tutor_user)
+            meeting = service.sudo().start_meeting(self.occ, 'bbb')
+            tutor_url = self.service.with_user(self.tutor_user).get_tutor_start_url(
+                meeting, self.tutor, occurrence=self.occ)
+            student_url = self.service.get_student_join_url(self.occ, self.student)
+        self.assertIn('userID=tutor-%s' % self.tutor.id, tutor_url)
+        self.assertIn('userID=student-%s' % self.student.id, student_url)
+
+        logs = self._logs()
+        by_role = {log.role: log for log in logs}
+        self.assertEqual(set(by_role), {'tutor', 'student'})
+        self.assertEqual(by_role['tutor'].tutor_id, self.tutor)
+        self.assertEqual(by_role['tutor'].user_id, self.tutor_user)
+        self.assertEqual(by_role['tutor'].bbb_user_id, 'tutor-%s' % self.tutor.id)
+        self.assertEqual(by_role['student'].student_id, self.student)
+        self.assertEqual(by_role['student'].person_name, 'Join Student')
+        self.assertTrue(all(log.joined_at and log.provider == 'bbb' for log in logs))
+        self.assertTrue(all(log.meeting_id == meeting for log in logs))
+
+    def test_staff_start_is_logged_as_staff(self):
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            self.occ.with_user(self.admin).action_start_virtual_class()
+        log = self._logs()
+        self.assertEqual(log.role, 'staff')
+        self.assertEqual(log.user_id, self.admin)
+        self.assertEqual(log.bbb_user_id, 'staff-%s' % self.admin.id)
+
+    def test_logging_failure_never_blocks_joining(self):
+        with patch(BBB_GET, side_effect=FakeBBB()), \
+             patch.object(type(self.env['virtual.classroom.join.log']), 'create', side_effect=ValueError('boom')):
+            meeting = self.service.start_meeting(self.occ, 'bbb')
+            url = self.service.get_tutor_start_url(meeting, self.tutor, occurrence=self.occ)
+        self.assertTrue(url)
+        self.assertFalse(self._logs())
+
+    def test_join_log_on_class_page_needs_permission(self):
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            meeting = self.service.start_meeting(self.occ, 'bbb')
+            self.service.get_tutor_start_url(meeting, self.tutor, occurrence=self.occ)
+        session = self.S(self.occ)
+        self.assertEqual(session.with_user(self.viewer).join_log_ids, self._logs())
+        with self.assertRaises(AccessError):
+            session.with_user(self.staff).read(['join_log_ids'])
+        with self.assertRaises(AccessError):
+            self.env['virtual.classroom.join.log'].with_user(self.staff).search([])
+
+    def test_class_length_comes_from_recording(self):
+        session = self.S(self.occ)
+        session.write({'recording_started_at': fields.Datetime.now(), 'bbb_meeting_id': 'room-1'})
+        with patch(BBB_GET, side_effect=FakeBBB([_recording_xml('rec-1', 'room-1', self.occ.id)])):
+            self.service.resolve_recording(session)
+        session = session.with_user(self.viewer)
+        self.assertEqual(session.class_minutes, 45)
+        self.assertTrue(session.class_start < session.class_end)
+
+    def test_lesson_model_has_no_virtual_class_fields(self):
+        # Virtual-class data lives on virtual.classroom.session, not the lesson.
+        lesson_fields = self.env['class.schedule.occurrence']._fields
+        for name in ('recording_started_at', 'bbb_record_meeting_id', 'recording_ids',
+                     'recording_viewer_tutor_ids', 'recording_in_retention'):
+            self.assertNotIn(name, lesson_fields)
+
+    def test_join_log_belongs_to_session(self):
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            self.service.launch_tutor_url(self.occ, 'bbb', tutor=self.tutor)
+        log = self._logs()
+        self.assertEqual(log.session_id, self.S(self.occ))
+        self.assertEqual(log.occurrence_id, self.occ)
+        self.assertEqual(self.S(self.occ).join_log_ids, log)
 
 
 @tagged('post_install', '-at_install')
@@ -447,9 +679,9 @@ class TestBBBRecordingPortal(RecordingFixtures, HttpCase):
         super().setUpClass()
         cls._setup_fixtures()
         cls.occ = cls._lesson('Shared lesson', tutor=cls.lesson_tutor)
-        cls.occ.recording_viewer_tutor_ids = cls.tutor
+        cls.S(cls.occ).viewer_tutor_ids = cls.tutor
         cls.unrecorded = cls._lesson('Unrecorded lesson', course=cls.other_course, recorded=False)
-        cls.unrecorded.recording_viewer_tutor_ids = cls.tutor
+        cls.S(cls.unrecorded).viewer_tutor_ids = cls.tutor
 
     def _get(self, url, fake):
         with patch(BBB_GET, side_effect=fake):
@@ -463,16 +695,16 @@ class TestBBBRecordingPortal(RecordingFixtures, HttpCase):
         self.assertIn('Recorded Course', page.text)
         self.assertNotIn('Old Course', page.text)  # assigned but never recorded
         self.assertIn('href="/my/tutor/recordings"', page.text)  # sidebar tab
-        self.assertIn('/my/tutor/recordings/%s/watch' % self.occ.id, page.text)
+        self.assertIn('/my/tutor/recordings/%s/watch' % self.S(self.occ).id, page.text)
         self.assertEqual(fake.calls, [], 'Listing must not call BBB')
 
-        watch = self._get('/my/tutor/recordings/%s/watch' % self.occ.id, fake)
+        watch = self._get('/my/tutor/recordings/%s/watch' % self.S(self.occ).id, fake)
         self.assertIn(watch.status_code, (302, 303))
         self.assertEqual(watch.headers['Location'], PLAYBACK % 'rec-1')
 
     def test_not_available_redirects_with_message(self):
         self.authenticate('rec_tutor', 'rec_tutor')
-        watch = self._get('/my/tutor/recordings/%s/watch' % self.occ.id, FakeBBB())
+        watch = self._get('/my/tutor/recordings/%s/watch' % self.S(self.occ).id, FakeBBB())
         self.assertIn(watch.status_code, (302, 303))
         self.assertIn('/my/tutor/recordings?vc_error=Recording', watch.headers['Location'])
 
@@ -486,7 +718,7 @@ class TestBBBRecordingPortal(RecordingFixtures, HttpCase):
         courses = self._get('/my/tutor/courses', fake)
         self.assertNotIn('href="/my/tutor/recordings"', courses.text)
 
-        watch = self._get('/my/tutor/recordings/%s/watch' % self.occ.id, fake)
+        watch = self._get('/my/tutor/recordings/%s/watch' % self.S(self.occ).id, fake)
         self.assertIn(watch.status_code, (302, 303))
         self.assertNotIn('playback', watch.headers['Location'])
         self.assertEqual(fake.calls, [])

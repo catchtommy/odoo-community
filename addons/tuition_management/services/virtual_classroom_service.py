@@ -4,6 +4,8 @@ from datetime import timedelta
 from urllib.parse import urlparse
 
 from odoo import fields, models
+from psycopg2 import IntegrityError
+
 from odoo.exceptions import AccessError, UserError
 
 from ..providers import PROVIDERS
@@ -183,15 +185,26 @@ class VirtualClassroomService(models.AbstractModel):
             vals.update({'state': 'ready', 'last_sync_at': fields.Datetime.now()})
             meeting.write(vals)
             # Link meeting to occurrence; provider is resolved from course, not stored on occurrence
-            occurrence_vals = {'virtual_meeting_id': meeting.id}
+            occurrence.sudo().write({'virtual_meeting_id': meeting.id})
             if provider_code == 'bbb':
-                # BBB rooms are created with autoStartRecording: remember the
-                # room this lesson ran in (so its recording can be looked up
-                # later) and when recording first started.
-                occurrence_vals['bbb_record_meeting_id'] = vals.get('meeting_id') or meeting.meeting_id
-                if not occurrence.recording_started_at:
-                    occurrence_vals['recording_started_at'] = fields.Datetime.now()
-            occurrence.sudo().write(occurrence_vals)
+                # BBB rooms are created with autoStartRecording: remember (on
+                # the lesson's session) the room this lesson ran in, so its
+                # recording can be looked up later, and when recording first
+                # started.
+                # Every room ID is kept: a restart after the room was
+                # forcibly ended or reset gets a new ID, and the earlier
+                # recordings stay under the old one.
+                session = self._session(occurrence, meeting)
+                room = vals.get('meeting_id') or meeting.meeting_id
+                now = fields.Datetime.now()
+                session_vals = {'bbb_meeting_id': room}
+                rooms = session._bbb_room_list()
+                if room and room not in rooms:
+                    rooms.append(room)
+                session_vals['bbb_room_ids'] = ',%s,' % ','.join(rooms) if rooms else False
+                if not session.recording_started_at:
+                    session_vals['recording_started_at'] = now
+                session.write(session_vals)
         except Exception as exc:
             meeting.write({
                 'state': 'failed',
@@ -210,7 +223,15 @@ class VirtualClassroomService(models.AbstractModel):
             raise AccessError('You cannot start this class.')
 
         provider_code = self._selected_provider(occurrence, provider_code)
-        return self._ensure_meeting(occurrence, provider_code)
+        meeting = self._ensure_meeting(occurrence, provider_code)
+        # One class row per lesson started online (Virtual Classroom menu).
+        session = self._session(occurrence, meeting)
+        now = fields.Datetime.now()
+        session_vals = {'last_started_at': now}
+        if not session.started_at:
+            session_vals['started_at'] = now
+        session.write(session_vals)
+        return meeting
 
     def expire_meeting(self, meeting):
         meeting.ensure_one()
@@ -220,11 +241,65 @@ class VirtualClassroomService(models.AbstractModel):
             _logger.warning('Failed to revoke external access for meeting %s: %s', meeting.id, exc)
         meeting.write({'state': 'expired'})
 
-    def get_tutor_start_url(self, meeting, tutor=False):
+    def launch_tutor_url(self, occurrence, provider_code=False, tutor=False):
+        """Start (or reuse) the lesson's room and return the tutor/staff
+        launch URL — the one call every Start button uses."""
+        meeting = self.start_meeting(occurrence, provider_code)
+        return self.get_tutor_start_url(meeting, tutor, occurrence=occurrence)
+
+    def get_tutor_start_url(self, meeting, tutor=False, occurrence=None):
         meeting.ensure_one()
         # Use the logged-in user's name (works for both tutor and admin)
         display_name = tutor.name if tutor else self.env.user.name
-        return self._provider(meeting.provider).get_moderator_url(meeting, display_name)
+        user_tutor = self._current_user_tutor()
+        role = 'tutor' if user_tutor else 'staff'
+        user_id = 'tutor-%s' % user_tutor.id if user_tutor else 'staff-%s' % self.env.user.id
+        url = self._provider(meeting.provider).get_moderator_url(meeting, display_name, user_id=user_id)
+        if url:
+            self._log_join(occurrence or meeting.occurrence_id, meeting, role,
+                           tutor=user_tutor, bbb_user_id=user_id)
+        return url
+
+    def _current_user_tutor(self):
+        return self.env['tutor.profile'].sudo().search([
+            ('partner_id', '=', self.env.user.partner_id.id),
+        ], limit=1)
+
+    def _session(self, occurrence, meeting=None):
+        """The lesson's virtual class session, created on first use."""
+        Session = self.env['virtual.classroom.session'].sudo()
+        session = Session.search([('occurrence_id', '=', occurrence.id)], limit=1)
+        if not session:
+            try:
+                with self.env.cr.savepoint():
+                    session = Session.create({'occurrence_id': occurrence.id})
+            except IntegrityError:
+                # Created at the same moment by another click.
+                session = Session.search([('occurrence_id', '=', occurrence.id)], limit=1)
+        if meeting and (session.meeting_id != meeting or session.provider != meeting.provider):
+            session.write({'meeting_id': meeting.id, 'provider': meeting.provider})
+        return session
+
+    def _log_join(self, occurrence, meeting, role, tutor=None, student=None, bbb_user_id=None):
+        """Join log: who opened the class from Odoo, and when (separate from
+        the lesson's own attendance). Never blocks anyone from joining."""
+        try:
+            person = (tutor and tutor.name) or (student and student.name) or self.env.user.name
+            with self.env.cr.savepoint():
+                session = self._session(occurrence, meeting or None)
+                self.env['virtual.classroom.join.log'].sudo().create({
+                    'session_id': session.id,
+                    'meeting_id': meeting.id if meeting else False,
+                    'provider': meeting.provider if meeting else self._selected_provider(occurrence),
+                    'role': role,
+                    'user_id': self.env.user.id,
+                    'tutor_id': tutor.id if tutor else False,
+                    'student_id': student.id if student else False,
+                    'person_name': person,
+                    'bbb_user_id': bbb_user_id or False,
+                })
+        except Exception:
+            _logger.exception('Could not log class join for lesson %s', occurrence.id)
 
     def _is_local_url(self, url):
         if not url:
@@ -280,17 +355,25 @@ class VirtualClassroomService(models.AbstractModel):
                 ], limit=1)
             else:
                 meeting = self.env['virtual.classroom.meeting']
+        user_id = 'student-%s' % student.id
         if meeting and meeting.state == 'ready':
             display_name = student.name or self.env.user.name
-            return self._provider(meeting.provider).get_attendee_url(meeting, display_name)
+            url = self._provider(meeting.provider).get_attendee_url(meeting, display_name, user_id=user_id)
+            if url:
+                self._log_join(occurrence, meeting, 'student', student=student, bbb_user_id=user_id)
+            return url
 
         legacy_url = self._legacy_join_url(occurrence)
         if legacy_url:
+            self._log_join(occurrence, False, 'student', student=student)
             return legacy_url
 
         meeting = self._ensure_meeting(occurrence, provider_code)
         display_name = student.name or self.env.user.name
-        return self._provider(meeting.provider).get_attendee_url(meeting, display_name)
+        url = self._provider(meeting.provider).get_attendee_url(meeting, display_name, user_id=user_id)
+        if url:
+            self._log_join(occurrence, meeting, 'student', student=student, bbb_user_id=user_id)
+        return url
 
     # ── Lesson recordings (BigBlueButton) ──────────────────────────────────
 
@@ -310,11 +393,14 @@ class VirtualClassroomService(models.AbstractModel):
         return fields.Datetime.now() - timedelta(days=self._recording_days())
 
     def _tutor_recording_domain(self, tutor):
-        """Lessons a tutor may watch: assigned to them, auto-recording
+        """Sessions a tutor may watch: assigned to them, auto-recording
         started, inside the window, and not known to be deleted on BBB.
         Database only — no BBB call."""
+        if tutor.status != 'active':
+            # An inactive tutor keeps their assignments but sees nothing.
+            return [('id', '=', 0)]
         return [
-            ('recording_viewer_tutor_ids', 'in', tutor.id),
+            ('viewer_tutor_ids', 'in', tutor.id),
             ('recording_started_at', '!=', False),
             ('recording_started_at', '>=', self._recording_cutoff()),
             '|',
@@ -322,31 +408,32 @@ class VirtualClassroomService(models.AbstractModel):
             ('recording_ids.state', '=', 'available'),
         ]
 
-    def tutor_recording_lessons(self, tutor, limit=None):
-        if not tutor:
-            return self.env['class.schedule.occurrence']
-        return self.env['class.schedule.occurrence'].sudo().search(
+    def tutor_recording_sessions(self, tutor, limit=None):
+        if not tutor or tutor.status != 'active':
+            return self.env['virtual.classroom.session']
+        return self.env['virtual.classroom.session'].sudo().search(
             self._tutor_recording_domain(tutor),
             order='recording_started_at desc', limit=limit)
 
-    def _recording_belongs_to(self, info, occurrence):
+    def _recording_belongs_to(self, info, session):
         """Whether a recording found in the lesson's room is this lesson's.
         Uses the lesson metadata when the BBB server kept it; otherwise (BBB
         3.x drops custom metadata) its start time: at or after this lesson
         was started, and before any later lesson started in the same room
         (a closed room's ID is reused by the next lesson)."""
         if info.get('occurrence_id'):
-            return info['occurrence_id'] == occurrence.id
+            return info['occurrence_id'] == session.occurrence_id.id
         start = info.get('start_time')
-        started = occurrence.recording_started_at
+        started = session.recording_started_at
         if not start or not started:
             return False
         margin = timedelta(minutes=RECORDING_START_MARGIN_MINUTES)
         if start < started - margin:
             return False
-        later = self.env['class.schedule.occurrence'].sudo().search_count([
-            ('id', '!=', occurrence.id),
-            ('bbb_record_meeting_id', '=', occurrence.bbb_record_meeting_id),
+        room = info.get('meeting_id') or session.bbb_meeting_id
+        later = self.env['virtual.classroom.session'].sudo().search_count([
+            ('id', '!=', session.id),
+            '|', ('bbb_room_ids', 'like', ',%s,' % room), ('bbb_meeting_id', '=', room),
             ('recording_started_at', '>', started),
             # The next lesson's own recording starts as it is started, so
             # only a small allowance for clock skew here.
@@ -361,56 +448,73 @@ class VirtualClassroomService(models.AbstractModel):
         tutor = self.env['tutor.profile'].sudo().search([
             ('partner_id', '=', self.env.user.partner_id.id),
         ], limit=1)
-        return bool(tutor) and bool(self.tutor_recording_lessons(tutor, limit=1))
+        return bool(tutor) and bool(self.tutor_recording_sessions(tutor, limit=1))
 
-    def resolve_recording(self, occurrence):
+    def resolve_recording(self, session):
         """Return (recording, message) for one lesson, asking BBB only about
         this lesson (at most a couple of narrow calls), so a stale link is
         never handed out:
 
         - outside the window, or never auto-recorded: not available, no call;
+        - BBB is asked for the lesson's recordings (every room it ran in, in
+          one call) when none are known yet, or when the lesson was started
+          again after the newest known one ended (a restart in a new room
+          makes a new recording) — while a recording can still be shown, at
+          most every RECORDING_RECHECK_MINUTES after that restart;
         - a known recording confirmed within RECORDING_RECHECK_MINUTES: use it;
         - a known recording: re-check it by recordID; if BBB no longer has
           it, mark it deleted and try the next one;
-        - none known yet: look the lesson up (meetingID + lesson metadata)
-          and store what BBB returns;
-        - all known recordings deleted: not available, no call;
         - BBB unreachable or erroring: not available, nothing is marked
           deleted.
         """
-        occurrence.ensure_one()
-        occurrence = occurrence.sudo()
+        session.ensure_one()
+        session = session.sudo()
         Recording = self.env['virtual.classroom.recording'].sudo()
-        if not occurrence.recording_started_at or occurrence.recording_started_at < self._recording_cutoff():
+        if not session.recording_started_at or session.recording_started_at < self._recording_cutoff():
             return Recording, RECORDING_NOT_AVAILABLE
 
-        known = occurrence.recording_ids
+        now = fields.Datetime.now()
+        recheck = timedelta(minutes=RECORDING_RECHECK_MINUTES)
+        known = session.recording_ids
         available = known.filtered(lambda r: r.state == 'available')
-        if known and not available:
+        newest_end = max((r.end_time or r.start_time or r.create_date) for r in known) if known else None
+        restarted = bool(known and session.last_started_at and session.last_started_at > newest_end)
+        search = not known or restarted
+        # While a recording can be shown, look up the restart's new one at
+        # most every RECORDING_RECHECK_MINUTES (counted from after the
+        # restart: a lookup from before it doesn't count).
+        searched = session.recordings_searched_at
+        if search and available and searched and searched >= session.last_started_at \
+                and searched >= now - recheck:
+            search = False
+        if known and not available and not search:
             return Recording, RECORDING_NOT_AVAILABLE
 
         provider = self._provider('bbb')
-        now = fields.Datetime.now()
         try:
+            if search:
+                found = provider.find_recordings(session._bbb_room_list(), session.occurrence_id.id)
+                session.write({'recordings_searched_at': now})
+                self._store_recordings(session, found, now)
+                available = session.recording_ids.filtered(lambda r: r.state == 'available')
             for recording in available.sorted(lambda r: (r.start_time or r.create_date), reverse=True):
-                if recording.checked_at and recording.checked_at >= now - timedelta(minutes=RECORDING_RECHECK_MINUTES):
+                if recording.checked_at and recording.checked_at >= now - recheck:
                     return recording, False
                 info = provider.get_recording(recording.record_id)
                 if info:
                     recording.write({'playback_url': info['playback_url'], 'checked_at': now})
                     return recording, False
                 recording.write({'state': 'deleted'})
-            if available:
-                return Recording, RECORDING_NOT_AVAILABLE
-
-            found = provider.find_recordings(occurrence.bbb_record_meeting_id, occurrence.id)
         except BBBRecordingLookupError:
             return Recording, RECORDING_NOT_AVAILABLE
+        return Recording, RECORDING_NOT_AVAILABLE
 
-        found = [info for info in found if self._recording_belongs_to(info, occurrence)]
-        latest = Recording
-        for info in sorted(found, key=lambda i: i['start_time'] or now, reverse=True):
-            existing = Recording.search([('record_id', '=', info['record_id'])], limit=1)
+    def _store_recordings(self, session, found, now):
+        """Save the recordings BBB returned that belong to this lesson."""
+        Recording = self.env['virtual.classroom.recording'].sudo()
+        for info in found:
+            if not self._recording_belongs_to(info, session):
+                continue
             vals = {
                 'meeting_id': info['meeting_id'],
                 'playback_url': info['playback_url'],
@@ -419,14 +523,9 @@ class VirtualClassroomService(models.AbstractModel):
                 'checked_at': now,
                 'state': 'available',
             }
+            existing = Recording.search([('record_id', '=', info['record_id'])], limit=1)
             if existing:
-                if existing.occurrence_id != occurrence:
-                    continue
-                existing.write(vals)
-                rec = existing
+                if existing.session_id == session:
+                    existing.write(vals)
             else:
-                rec = Recording.create(dict(vals, occurrence_id=occurrence.id, record_id=info['record_id']))
-            latest = latest or rec
-        if latest:
-            return latest, False
-        return Recording, RECORDING_NOT_AVAILABLE
+                Recording.create(dict(vals, session_id=session.id, record_id=info['record_id']))

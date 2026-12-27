@@ -2,7 +2,11 @@
 import logging
 
 from odoo import api, fields, models
-from odoo.exceptions import UserError
+from markupsafe import Markup
+
+from odoo.exceptions import AccessError, UserError
+
+from .user_permission import require_permission
 
 
 _logger = logging.getLogger(__name__)
@@ -85,50 +89,10 @@ class VirtualClassroomMeeting(models.Model):
         readonly=True,
     )
 
-    # BBB lesson recordings. One BBB row is the course's shared room, so its
-    # recordings are the course's lessons that were auto-recorded inside the
-    # "Recording availability (days)" window. Database only — no BBB call.
-    recording_lesson_ids = fields.Many2many(
-        'class.schedule.occurrence',
-        string='Lesson Recordings',
-        compute='_compute_recording_lesson_ids',
-        groups='tuition_management.group_tuition_recording_view,base.group_system',
-    )
-    recording_lesson_count = fields.Integer(
-        string='Recorded Lessons',
-        compute='_compute_recording_lesson_ids',
-        groups='tuition_management.group_tuition_recording_view,base.group_system',
-    )
-    recording_days = fields.Integer(
-        string='Recording Availability (days)',
-        compute='_compute_recording_lesson_ids',
-        groups='tuition_management.group_tuition_recording_view,base.group_system',
-    )
-
     _uniq_occurrence_provider = models.Constraint(
         'unique(occurrence_id, provider)',
         'A meeting already exists for this lesson and provider.',
     )
-
-    def _recording_lessons_domain(self):
-        self.ensure_one()
-        return [
-            ('course_id', '=', self.course_id.id),
-            ('recording_in_retention', '=', True),
-        ]
-
-    @api.depends('course_id', 'provider')
-    def _compute_recording_lesson_ids(self):
-        Occurrence = self.env['class.schedule.occurrence'].sudo()
-        days = self.env['virtual.classroom.service']._recording_days()
-        for meeting in self:
-            meeting.recording_days = days
-            lessons = Occurrence
-            if meeting.provider == 'bbb' and meeting.course_id:
-                lessons = Occurrence.search(
-                    meeting._recording_lessons_domain(), order='recording_started_at desc')
-            meeting.recording_lesson_ids = lessons
-            meeting.recording_lesson_count = len(lessons)
 
     def action_retry(self):
         for meeting in self:
@@ -188,6 +152,192 @@ class VirtualClassroomMeeting(models.Model):
             service.expire_meeting(meeting)
 
 
+class VirtualClassroomSession(models.Model):
+    """One lesson held online: the virtual-class side of a lesson, so the
+    lesson (class.schedule.occurrence) itself carries no virtual-class data.
+    Created the first time the lesson is started or joined. In BBB one room
+    serves every lesson of a course, so this is "this lesson, in that room":
+    it holds the BBB room the lesson ran in, when auto-recording started,
+    which tutors may watch its recording, and its recordings and join log."""
+    _name = 'virtual.classroom.session'
+    _description = 'Virtual Class Session'
+    _order = 'last_started_at desc, id desc'
+
+    occurrence_id = fields.Many2one(
+        'class.schedule.occurrence', string='Lesson', required=True,
+        ondelete='cascade', index=True, readonly=True)
+    course_id = fields.Many2one(
+        'course.master', string='Course', related='occurrence_id.course_id',
+        store=True, index=True)
+    tutor_id = fields.Many2one(related='occurrence_id.tutor_id', string='Teacher')
+    lesson_time_display = fields.Char(related='occurrence_id.lesson_time_display', string='Lesson Time')
+    meeting_id = fields.Many2one(
+        'virtual.classroom.meeting', string='Virtual Meeting', ondelete='set null', readonly=True)
+    provider = fields.Selection([
+        ('zoom', 'Zoom'),
+        ('bbb', 'BigBlueButton'),
+        ('google_meet', 'Google Meet'),
+    ], string='Platform', readonly=True)
+    state = fields.Selection(related='meeting_id.state', string='Status')
+    join_url = fields.Char(related='meeting_id.join_url', string='Join Link')
+    error_message = fields.Text(related='meeting_id.error_message', string='Error')
+    started_at = fields.Datetime(
+        string='Started', readonly=True, index=True,
+        help='When this lesson was first started online (any platform).')
+    bbb_meeting_id = fields.Char(string='BBB Meeting ID', readonly=True,
+                                 help='The BBB room (meetingID) this lesson last ran in.')
+    bbb_room_ids = fields.Char(
+        string='BBB Rooms', readonly=True,
+        help='Every BBB meetingID this lesson ran in, as ",id1,id2,". A lesson '
+             'restarted after its room was forcibly ended or reset gets a new '
+             'room ID, and its earlier recordings stay under the old one.')
+    last_started_at = fields.Datetime(
+        string='Last Started', readonly=True, index=True,
+        help='When this lesson was last started online (a tutor rejoining or '
+             'restarting the class).')
+    recordings_searched_at = fields.Datetime(
+        string='Recordings Looked Up', readonly=True,
+        help='When BBB was last asked for this lesson\'s recordings.')
+    recording_started_at = fields.Datetime(
+        string='Recorded', readonly=True, index=True,
+        help='When this lesson was first started in BigBlueButton, with automatic '
+             'recording. Not set for Zoom/Meet or for lessons started before '
+             'recording was turned on.')
+    viewer_tutor_ids = fields.Many2many(
+        'tutor.profile',
+        'virtual_classroom_session_viewer_rel',
+        'session_id', 'tutor_id',
+        string='Recording Viewers',
+        domain=[('status', '=', 'active')],
+        groups='tuition_management.group_tuition_recording_view,base.group_system',
+        help="Tutors who can watch this lesson's recording in the tutor portal. "
+             "Being the lesson's or course's tutor gives no access by itself.")
+    recording_ids = fields.One2many('virtual.classroom.recording', 'session_id', string='Recordings',
+                                    groups='tuition_management.group_tuition_recording_view,base.group_system')
+    join_log_ids = fields.One2many('virtual.classroom.join.log', 'session_id', string='Join Log',
+                                   groups='tuition_management.group_tuition_recording_view,base.group_system')
+    class_start = fields.Datetime(string='Class Started', compute='_compute_class_times', groups='tuition_management.group_tuition_recording_view,base.group_system')
+    class_end = fields.Datetime(string='Class Ended', compute='_compute_class_times', groups='tuition_management.group_tuition_recording_view,base.group_system')
+    class_minutes = fields.Integer(
+        string='Class Length (min)', compute='_compute_class_times', groups='tuition_management.group_tuition_recording_view,base.group_system',
+        help='How long the class ran in BBB, from its recording (known once the '
+             'recording has been fetched with Watch).')
+    recording_in_retention = fields.Boolean(
+        string='Recording Available',
+        compute='_compute_recording_in_retention',
+        search='_search_recording_in_retention',
+        help='Auto-recording was started and the lesson is within the '
+             '"Recording availability (days)" window.')
+
+    _uniq_occurrence = models.Constraint(
+        'unique(occurrence_id)',
+        'This lesson already has a virtual class session.',
+    )
+
+    @api.depends('occurrence_id')
+    def _compute_display_name(self):
+        for session in self:
+            session.display_name = session.occurrence_id.display_name
+
+    @api.depends('recording_ids.start_time', 'recording_ids.end_time', 'recording_ids.state')
+    def _compute_class_times(self):
+        for session in self:
+            recordings = session.recording_ids.filtered(
+                lambda r: r.state == 'available' and r.start_time and r.end_time)
+            session.class_start = min(recordings.mapped('start_time')) if recordings else False
+            session.class_end = max(recordings.mapped('end_time')) if recordings else False
+            session.class_minutes = sum(recordings.mapped('duration_minutes'))
+
+    @api.depends('recording_started_at')
+    def _compute_recording_in_retention(self):
+        cutoff = self.env['virtual.classroom.service']._recording_cutoff()
+        for session in self:
+            session.recording_in_retention = bool(
+                session.recording_started_at and session.recording_started_at >= cutoff)
+
+    def _search_recording_in_retention(self, operator, value):
+        if operator not in ('=', '!=') or not isinstance(value, bool):
+            raise UserError('Unsupported search on Recording Available.')
+        cutoff = self.env['virtual.classroom.service']._recording_cutoff()
+        in_window = [('recording_started_at', '!=', False), ('recording_started_at', '>=', cutoff)]
+        if (operator == '=') == value:
+            return in_window
+        return ['|', ('recording_started_at', '=', False), ('recording_started_at', '<', cutoff)]
+
+    def _bbb_room_list(self):
+        """All BBB meetingIDs this lesson ran in, oldest first."""
+        self.ensure_one()
+        rooms = [r for r in (self.bbb_room_ids or '').split(',') if r]
+        if self.bbb_meeting_id and self.bbb_meeting_id not in rooms:
+            rooms.append(self.bbb_meeting_id)
+        return rooms
+
+    def write(self, vals):
+        # Recording-view users may only choose the recording viewers; the
+        # rest is set by the system when a lesson is started.
+        if (set(vals) - {'viewer_tutor_ids'} and not self.env.su
+                and not self.env.user.has_group('base.group_system')):
+            raise AccessError('Only the recording viewers of a lesson can be changed.')
+        if 'viewer_tutor_ids' not in vals:
+            return super().write(vals)
+        before = {session.id: session.viewer_tutor_ids for session in self}
+        result = super().write(vals)
+        # Audit who shared a recording with whom, on the course's chatter.
+        for session in self:
+            old, new = before[session.id], session.viewer_tutor_ids
+            if old == new or not session.course_id:
+                continue
+            body = Markup(
+                '<b>Recording Viewers updated</b> — %s<br/>Updated by: <b>%s</b>'
+                '<br/>• <b>Recording Viewers:</b> %s → %s'
+            ) % (session.occurrence_id.name or '—', self.env.user.name,
+                 ', '.join(old.mapped('name')) or '—', ', '.join(new.mapped('name')) or '—')
+            session.course_id.sudo().message_post(body=body, subtype_xmlid='mail.mt_note')
+        return result
+
+    def action_watch_recording(self):
+        """Re-check the recording with BBB now (one narrow call about this
+        lesson) and open it, or say it isn't available — never hand out a
+        stored link that BBB may already have deleted."""
+        self.ensure_one()
+        require_permission(self.env.user, 'recording_view')
+        recording, message = self.env['virtual.classroom.service'].resolve_recording(self)
+        if recording:
+            return {
+                'type': 'ir.actions.act_url',
+                'url': recording.playback_url,
+                'target': 'new',
+            }
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': 'Lesson Recording',
+                'message': message,
+                'type': 'warning',
+                'sticky': False,
+            },
+        }
+
+    def action_edit_viewers(self):
+        """Small dialog to choose which tutors may watch this recording."""
+        self.ensure_one()
+        require_permission(self.env.user, 'recording_view')
+        return {
+            'type': 'ir.actions.act_window',
+            'name': 'Recording Viewers — %s' % self.display_name,
+            'res_model': 'virtual.classroom.session',
+            'res_id': self.id,
+            'view_mode': 'form',
+            'views': [(self.env.ref('tuition_management.view_virtual_classroom_session_viewers_form').id, 'form')],
+            'target': 'new',
+        }
+
+    def action_save_viewers(self):
+        # The dialog saves the record before calling this; just close it.
+        return {'type': 'ir.actions.act_window_close'}
+
+
 class VirtualClassroomRecording(models.Model):
     """A BigBlueButton recording of one lesson, found on demand (when someone
     clicks Watch) — never by scanning the BBB server. The BBB server deletes
@@ -198,20 +348,15 @@ class VirtualClassroomRecording(models.Model):
     _description = 'Lesson Recording'
     _order = 'start_time desc, id desc'
 
+    session_id = fields.Many2one(
+        'virtual.classroom.session', string='Session', required=True,
+        ondelete='cascade', index=True, readonly=True)
     occurrence_id = fields.Many2one(
-        'class.schedule.occurrence',
-        string='Lesson',
-        required=True,
-        ondelete='cascade',
-        index=True,
-    )
+        'class.schedule.occurrence', string='Lesson',
+        related='session_id.occurrence_id', store=True, index=True)
     course_id = fields.Many2one(
-        'course.master',
-        string='Course',
-        related='occurrence_id.course_id',
-        store=True,
-        index=True,
-    )
+        'course.master', string='Course',
+        related='session_id.course_id', store=True, index=True)
     record_id = fields.Char(string='BBB Record ID', required=True, readonly=True)
     meeting_id = fields.Char(string='BBB Meeting ID', readonly=True)
     playback_url = fields.Char(string='Playback URL', readonly=True)
@@ -241,6 +386,48 @@ class VirtualClassroomRecording(models.Model):
                 rec.duration_minutes = 0
 
 
+class VirtualClassroomJoinLog(models.Model):
+    """Join log: one row each time someone opens a class from Odoo (tutor /
+    staff Start, student Join), at the exact time they clicked. Separate from
+    the lesson's own attendance (attendance_ids / Mark Attendance). Recorded
+    on Odoo's side only — BBB isn't asked, so leave times aren't known."""
+    _name = 'virtual.classroom.join.log'
+    _description = 'Virtual Class Join Log'
+    _order = 'joined_at desc, id desc'
+    _rec_name = 'person_name'
+
+    session_id = fields.Many2one(
+        'virtual.classroom.session', string='Session', required=True,
+        ondelete='cascade', index=True, readonly=True)
+    occurrence_id = fields.Many2one(
+        'class.schedule.occurrence', string='Lesson',
+        related='session_id.occurrence_id', store=True, index=True)
+    course_id = fields.Many2one(
+        'course.master', string='Course',
+        related='session_id.course_id', store=True, index=True)
+    meeting_id = fields.Many2one(
+        'virtual.classroom.meeting', string='Virtual Meeting', ondelete='set null', readonly=True)
+    provider = fields.Selection([
+        ('zoom', 'Zoom'),
+        ('bbb', 'BigBlueButton'),
+        ('google_meet', 'Google Meet'),
+    ], string='Platform', readonly=True)
+    role = fields.Selection([
+        ('tutor', 'Tutor'),
+        ('student', 'Student'),
+        ('staff', 'Staff'),
+    ], required=True, readonly=True)
+    person_name = fields.Char(string='Person', readonly=True)
+    user_id = fields.Many2one('res.users', string='User', readonly=True, ondelete='set null')
+    tutor_id = fields.Many2one('tutor.profile', string='Tutor', readonly=True, ondelete='set null')
+    student_id = fields.Many2one('student.profile', string='Student', readonly=True, ondelete='set null')
+    bbb_user_id = fields.Char(string='BBB User ID', readonly=True,
+                              help='The userID sent to BBB, so BBB reports match this person.')
+    joined_at = fields.Datetime(
+        string='Joined At', required=True, readonly=True, index=True,
+        default=fields.Datetime.now)
+
+
 class VirtualClassroomStartWizard(models.TransientModel):
     _name = 'virtual.classroom.start.wizard'
     _description = 'Start Virtual Classroom Wizard'
@@ -263,8 +450,7 @@ class VirtualClassroomStartWizard(models.TransientModel):
         # Resolve provider exclusively from course
         provider = self.occurrence_id.course_id.virtual_provider_default or 'bbb'
         service = self.env['virtual.classroom.service']
-        meeting = service.start_meeting(self.occurrence_id, provider)
-        url = service.get_tutor_start_url(meeting, self.occurrence_id.tutor_id)
+        url = service.launch_tutor_url(self.occurrence_id, provider, tutor=self.occurrence_id.tutor_id)
         if not url:
             raise UserError('Virtual classroom was created, but no launch URL was returned.')
         return {
