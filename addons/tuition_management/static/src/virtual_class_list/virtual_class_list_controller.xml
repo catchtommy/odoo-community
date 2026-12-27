@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <!-- A new template derived from web.ListView (like the Students / Tutors
+         lists): the standard search bar and Filters / Group By toggle are
+         replaced by the custom filter bar above the list. -->
+    <t t-name="tuition_management.VirtualClassListController"
+       t-inherit="web.ListView"
+       t-inherit-mode="primary">
+        <xpath expr="//t[@t-set-slot='layout-actions']" position="replace">
+            <t t-set-slot="layout-actions"/>
+        </xpath>
+        <xpath expr="//t[@t-set-slot='control-panel-navigation-additional']" position="replace">
+            <t t-set-slot="control-panel-navigation-additional"/>
+        </xpath>
+        <xpath expr="//t[@t-component='props.Renderer']" position="before">
+            <div class="tm-class-filters">
+                <style>
+                    .tm-class-filters {
+                        display: flex;
+                        flex-wrap: wrap;
+                        align-items: flex-end;
+                        gap: 12px;
+                        background: #fff;
+                        border: 1px solid #e9ecef;
+                        border-radius: 8px;
+                        padding: 12px 16px;
+                        margin: 0 0 12px;
+                    }
+                    .tm-class-filters .tm-cf-group {
+                        display: flex;
+                        flex-direction: column;
+                        gap: 4px;
+                        min-width: 160px;
+                    }
+                    .tm-class-filters .tm-cf-group label {
+                        font-size: 11px;
+                        font-weight: 600;
+                        text-transform: uppercase;
+                        letter-spacing: 0.5px;
+                        color: #6c757d;
+                    }
+                    .tm-class-filters .tm-cf-group select,
+                    .tm-class-filters .tm-cf-group input {
+                        border: 1px solid #dee2e6;
+                        border-radius: 6px;
+                        padding: 6px 9px;
+                        font-size: 13px;
+                        color: #495057;
+                        background: #fff;
+                        outline: none;
+                    }
+                    .tm-class-filters .tm-cf-search { min-width: 220px; }
+                    .tm-class-filters .tm-cf-toggler {
+                        border: 1px solid #dee2e6 !important;
+                        border-radius: 6px;
+                        padding: 6px 9px;
+                        font-size: 13px;
+                        color: #495057;
+                        background: #fff;
+                        min-height: 32px;
+                    }
+                    .tm-class-filters .tm-cf-clear {
+                        background: none;
+                        border: 1px solid #dee2e6;
+                        border-radius: 6px;
+                        padding: 6px 14px;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: #495057;
+                        cursor: pointer;
+                        height: 32px;
+                    }
+                    .tm-class-filters .tm-cf-clear:hover { background: #f0f4ff; color: #4361ee; border-color: #4361ee; }
+                </style>
+                <div class="tm-cf-group tm-cf-search">
+                    <label>Course</label>
+                    <SelectMenu choices="courseChoices"
+                                value="classFilters.courseId || null"
+                                onSelect="(value) => this.onClassPick('courseId', value)"
+                                placeholder="'All Courses'"
+                                searchPlaceholder="'Search course…'"
+                                togglerClass="'tm-cf-toggler'"/>
+                </div>
+                <div class="tm-cf-group">
+                    <label>Student</label>
+                    <input type="text" placeholder="Student name… (Enter)"
+                           t-att-value="classFilters.student"
+                           t-on-input="onClassStudentInput"
+                           t-on-keydown="onClassStudentKeydown"/>
+                </div>
+                <div class="tm-cf-group tm-cf-search">
+                    <label>Tutor</label>
+                    <SelectMenu choices="tutorChoices"
+                                value="classFilters.tutorId || null"
+                                onSelect="(value) => this.onClassPick('tutorId', value)"
+                                placeholder="'All Tutors'"
+                                searchPlaceholder="'Search tutor…'"
+                                togglerClass="'tm-cf-toggler'"/>
+                </div>
+                <div class="tm-cf-group">
+                    <label>Virtual Class</label>
+                    <select t-on-change="(ev) => this.onClassSelectChange('provider', ev)">
+                        <option value="" t-att-selected="classFilters.provider === '' ? 'selected' : undefined">All Platforms</option>
+                        <t t-foreach="classFilters.providers" t-as="prov" t-key="prov.id">
+                            <option t-att-value="prov.id" t-att-selected="prov.id === classFilters.provider ? 'selected' : undefined">
+                                <t t-esc="prov.name"/>
+                            </option>
+                        </t>
+                    </select>
+                </div>
+                <div class="tm-cf-group">
+                    <label>From</label>
+                    <input type="date" t-att-value="classFilters.dateFrom"
+                           t-on-change="(ev) => this.onClassSelectChange('dateFrom', ev)"/>
+                </div>
+                <div class="tm-cf-group">
+                    <label>To</label>
+                    <input type="date" t-att-value="classFilters.dateTo"
+                           t-on-change="(ev) => this.onClassSelectChange('dateTo', ev)"/>
+                </div>
+                <button class="tm-cf-clear" t-on-click="clearClassFilters">Clear Filters</button>
+            </div>
+        </xpath>
+    </t>
+</templates>

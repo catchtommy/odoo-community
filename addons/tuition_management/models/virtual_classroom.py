@@ -169,7 +169,11 @@ class VirtualClassroomSession(models.Model):
     course_id = fields.Many2one(
         'course.master', string='Course', related='occurrence_id.course_id',
         store=True, index=True)
-    tutor_id = fields.Many2one(related='occurrence_id.tutor_id', string='Teacher')
+    tutor_id = fields.Many2one(related='occurrence_id.tutor_id', string='Teacher', store=True, index=True)
+    student_ids = fields.Many2many(
+        'student.profile', string='Students',
+        compute='_compute_student_ids', search='_search_student_ids',
+        help="Students enrolled in the lesson's course (cancelled enrollments excluded).")
     lesson_time_display = fields.Char(related='occurrence_id.lesson_time_display', string='Lesson Time')
     meeting_id = fields.Many2one(
         'virtual.classroom.meeting', string='Virtual Meeting', ondelete='set null', readonly=True)
@@ -181,6 +185,12 @@ class VirtualClassroomSession(models.Model):
     state = fields.Selection(related='meeting_id.state', string='Status')
     join_url = fields.Char(related='meeting_id.join_url', string='Join Link')
     error_message = fields.Text(related='meeting_id.error_message', string='Error')
+    # Room details for the class page's Technical tab (admins).
+    room_external_id = fields.Char(related='meeting_id.external_id', string='Room ID')
+    room_last_sync_at = fields.Datetime(related='meeting_id.last_sync_at', string='Room Last Synced')
+    room_expires_at = fields.Datetime(related='meeting_id.expires_at', string='Room Expires')
+    room_zoom_host_email = fields.Char(related='meeting_id.zoom_host_email', string='Zoom Host')
+    room_google_account_id = fields.Many2one(related='meeting_id.google_account_id', string='Google Account')
     started_at = fields.Datetime(
         string='Started', readonly=True, index=True,
         help='When this lesson was first started online (any platform).')
@@ -233,6 +243,39 @@ class VirtualClassroomSession(models.Model):
         'unique(occurrence_id)',
         'This lesson already has a virtual class session.',
     )
+
+    @api.model
+    def get_class_filter_options(self):
+        """Choices for the Virtual Meetings filter bar: only the courses and
+        tutors that have classes, plus the platforms."""
+        def options(field):
+            records = self.env[self._fields[field].comodel_name].browse(
+                [rec.id for (rec,) in self._read_group([(field, '!=', False)], [field])])
+            return sorted(({'id': r.id, 'name': r.display_name} for r in records),
+                          key=lambda o: (o['name'] or '').lower())
+        return {
+            'courses': options('course_id'),
+            'tutors': options('tutor_id'),
+            'providers': [{'id': key, 'name': label} for key, label in self._fields['provider'].selection],
+        }
+
+    @api.depends('course_id')
+    def _compute_student_ids(self):
+        Enrollment = self.env['course.enrollment'].sudo()
+        for session in self:
+            session.student_ids = Enrollment.search([
+                ('course_id', '=', session.course_id.id), ('status', '!=', 'cancelled'),
+            ]).student_id if session.course_id else False
+
+    def _search_student_ids(self, operator, value):
+        # e.g. "Student: Ann" -> classes of courses Ann is enrolled in.
+        # Negative operators are left to the ORM, which inverts the positive one.
+        if operator.startswith('not ') or operator == '!=':
+            return NotImplemented
+        enrollments = self.env['course.enrollment'].sudo().search([
+            ('student_id', operator, value), ('status', '!=', 'cancelled'),
+        ])
+        return [('course_id', 'in', enrollments.course_id.ids)]
 
     @api.depends('occurrence_id')
     def _compute_display_name(self):

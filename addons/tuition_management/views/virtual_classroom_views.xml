@@ -1,87 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
-    <record id="view_virtual_classroom_meeting_list" model="ir.ui.view">
-        <field name="name">virtual.classroom.meeting.list</field>
-        <field name="model">virtual.classroom.meeting</field>
-        <field name="arch" type="xml">
-            <list string="Virtual Classes" create="false" delete="false">
-                <field name="course_id"/>
-                <field name="occurrence_id" string="Lesson"/>
-                <field name="tutor_id" string="Teacher"/>
-                <field name="provider" string="Platform"/>
-                <field name="state" string="Status" widget="badge"
-                       decoration-success="state == 'ready'"
-                       decoration-danger="state == 'failed'"
-                       decoration-info="state in ('draft', 'creating')"
-                       decoration-muted="state in ('expired', 'cancelled')"/>
-                <field name="meeting_id" optional="hide" groups="base.group_system"/>
-                <field name="zoom_host_email" optional="hide" groups="base.group_system"/>
-                <field name="last_sync_at" optional="hide"/>
-            </list>
-        </field>
-    </record>
-
-    <!-- One simple, view-only page per class. Room resets are done from the
-         course's / lesson's "Reset Virtual Classroom" button, not here. -->
-    <record id="view_virtual_classroom_meeting_form" model="ir.ui.view">
-        <field name="name">virtual.classroom.meeting.form</field>
-        <field name="model">virtual.classroom.meeting</field>
-        <field name="arch" type="xml">
-            <form string="Virtual Class" create="false" delete="false" edit="false">
-                <sheet>
-                    <div class="oe_title">
-                        <h2><field name="course_id" readonly="1" options="{'no_open': True}"/></h2>
-                    </div>
-                    <group>
-                        <group>
-                            <field name="occurrence_id" string="Lesson" readonly="1"/>
-                            <field name="tutor_id" string="Teacher" readonly="1"/>
-                        </group>
-                        <group>
-                            <field name="provider" string="Platform" readonly="1"/>
-                            <field name="state" string="Status" widget="badge" readonly="1"
-                                   decoration-success="state == 'ready'"
-                                   decoration-danger="state == 'failed'"
-                                   decoration-info="state in ('draft', 'creating')"
-                                   decoration-muted="state in ('expired', 'cancelled')"/>
-                        </group>
-                    </group>
-                    <group invisible="not join_url">
-                        <field name="join_url" string="Join Link" widget="CopyClipboardChar" readonly="1"/>
-                    </group>
-                    <div class="alert alert-danger" role="alert" invisible="state != 'failed' or not error_message">
-                        <field name="error_message" readonly="1" nolabel="1"/>
-                    </div>
-
-                    <!-- Technical details: system admins only. -->
-                    <notebook groups="base.group_system">
-                        <page string="Technical" name="technical">
-                            <group>
-                                <group>
-                                    <field name="meeting_id" readonly="1"/>
-                                    <field name="external_id" readonly="1"/>
-                                    <field name="host_url" widget="url" readonly="1"/>
-                                    <field name="moderator_url" widget="url" readonly="1"/>
-                                </group>
-                                <group>
-                                    <field name="zoom_account_id" readonly="1" invisible="provider != 'zoom'"/>
-                                    <field name="zoom_host_email" readonly="1" invisible="provider != 'zoom'"/>
-                                    <field name="zoom_claimed_at" readonly="1" invisible="provider != 'zoom'"/>
-                                    <field name="google_account_id" readonly="1" invisible="provider != 'google_meet'"/>
-                                    <field name="google_event_id" readonly="1" invisible="provider != 'google_meet'"/>
-                                    <field name="google_conference_id" readonly="1" invisible="provider != 'google_meet'"/>
-                                    <field name="last_sync_at" readonly="1"/>
-                                    <field name="expires_at" readonly="1"/>
-                                    <field name="error_message" readonly="1"/>
-                                </group>
-                            </group>
-                        </page>
-                    </notebook>
-                </sheet>
-            </form>
-        </field>
-    </record>
-
     <record id="view_virtual_classroom_session_viewers_form" model="ir.ui.view">
         <field name="name">virtual.classroom.session.viewers.form</field>
         <field name="model">virtual.classroom.session</field>
@@ -113,11 +31,12 @@
         <field name="name">virtual.classroom.session.list</field>
         <field name="model">virtual.classroom.session</field>
         <field name="arch" type="xml">
-            <list string="Virtual Classes" create="false" delete="false" edit="false"
+            <list js_class="virtual_class_list" string="Virtual Classes" create="false" delete="false" edit="false"
                   default_order="last_started_at desc, id desc">
                 <field name="course_id"/>
                 <field name="occurrence_id" string="Lesson"/>
                 <field name="tutor_id" string="Teacher"/>
+                <field name="student_ids" string="Students" widget="many2many_tags" optional="hide"/>
                 <field name="provider" string="Platform"/>
                 <field name="started_at" string="Started"/>
                 <field name="last_started_at" string="Last Started"/>
@@ -135,16 +54,26 @@
         <field name="arch" type="xml">
             <search string="Virtual Classes">
                 <field name="course_id"/>
+                <field name="student_ids" string="Student"/>
+                <field name="tutor_id" string="Tutor"/>
                 <field name="occurrence_id" string="Lesson"/>
-                <field name="tutor_id" string="Teacher"/>
                 <filter name="bbb" string="BigBlueButton" domain="[('provider', '=', 'bbb')]"/>
                 <filter name="zoom" string="Zoom" domain="[('provider', '=', 'zoom')]"/>
                 <filter name="google_meet" string="Google Meet" domain="[('provider', '=', 'google_meet')]"/>
                 <separator/>
+                <filter name="today" string="Started Today"
+                        domain="[('last_started_at', '&gt;=', datetime.datetime.combine(context_today(), datetime.time(0, 0, 0)).to_utc().strftime('%Y-%m-%d %H:%M:%S'))]"/>
+                <filter name="last_7_days" string="Last 7 Days"
+                        domain="[('last_started_at', '&gt;=', datetime.datetime.combine(context_today() - relativedelta(days=7), datetime.time(0, 0, 0)).to_utc().strftime('%Y-%m-%d %H:%M:%S'))]"/>
                 <filter name="started" string="Started" date="started_at"/>
+                <separator/>
+                <filter name="recorded" string="Recorded" domain="[('recording_started_at', '!=', False)]"
+                        groups="tuition_management.group_tuition_recording_view,base.group_system"/>
                 <group>
                     <filter name="group_course" string="Course" context="{'group_by': 'course_id'}"/>
+                    <filter name="group_tutor" string="Tutor" context="{'group_by': 'tutor_id'}"/>
                     <filter name="group_provider" string="Platform" context="{'group_by': 'provider'}"/>
+                    <filter name="group_started" string="Started (Day)" context="{'group_by': 'started_at:day'}"/>
                 </group>
             </search>
         </field>
@@ -162,8 +91,8 @@
                     </div>
                     <group>
                         <group>
-                            <field name="occurrence_id" string="Lesson" readonly="1"/>
-                            <field name="tutor_id" string="Teacher" readonly="1"/>
+                            <field name="occurrence_id" string="Lesson" readonly="1" options="{'no_open': True}"/>
+                            <field name="tutor_id" string="Teacher" readonly="1" options="{'no_open': True}"/>
                             <field name="started_at" string="Started" readonly="1"/>
                             <field name="last_started_at" string="Last Started" readonly="1"/>
                         </group>
@@ -229,11 +158,20 @@
                     <notebook groups="base.group_system">
                         <page string="Technical" name="technical">
                             <group>
-                                <group>
-                                    <field name="meeting_id" string="Room" readonly="1"/>
-                                    <field name="bbb_meeting_id" readonly="1" invisible="provider != 'bbb'"/>
-                                    <field name="bbb_room_ids" readonly="1" invisible="provider != 'bbb'"/>
-                                    <field name="recordings_searched_at" readonly="1" invisible="provider != 'bbb'"/>
+                                <group string="Room">
+                                    <field name="state" string="Room Status" readonly="1"/>
+                                    <field name="room_external_id" readonly="1"/>
+                                    <field name="room_last_sync_at" readonly="1"/>
+                                    <field name="room_expires_at" readonly="1" invisible="provider == 'bbb'"/>
+                                    <field name="room_zoom_host_email" readonly="1" invisible="provider != 'zoom'"/>
+                                    <field name="room_google_account_id" readonly="1" invisible="provider != 'google_meet'"
+                                           options="{'no_open': True}"/>
+                                    <field name="error_message" string="Last Error" readonly="1"/>
+                                </group>
+                                <group string="Recording" invisible="provider != 'bbb'">
+                                    <field name="bbb_meeting_id" readonly="1"/>
+                                    <field name="bbb_room_ids" readonly="1"/>
+                                    <field name="recordings_searched_at" readonly="1"/>
                                 </group>
                             </group>
                             <field name="recording_ids" readonly="1" invisible="provider != 'bbb'">
@@ -265,12 +203,6 @@
             <p class="o_view_nocontent_smiling_face">No virtual classes yet</p>
             <p>Each lesson started online (from the course, the lesson or the tutor portal) is listed here.</p>
         </field>
-    </record>
-
-    <record id="action_virtual_classroom_meetings" model="ir.actions.act_window">
-        <field name="name">Virtual Classroom Rooms</field>
-        <field name="res_model">virtual.classroom.meeting</field>
-        <field name="view_mode">list,form</field>
     </record>
 
     <record id="view_virtual_classroom_start_wizard_form" model="ir.ui.view">

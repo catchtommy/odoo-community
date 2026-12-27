@@ -525,6 +525,41 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         self.assertTrue(all(r.started_at and r.last_started_at for r in rows))
         self.assertEqual(rows[0].occurrence_id, lessons[1], 'Newest first')
 
+    def test_class_list_search_filters(self):
+        grade = self.env['grade.master'].create({'name': 'Filter Grade'})
+        ann = self.env['student.profile'].create({'name': 'Ann Filter', 'grade_id': grade.id,
+                                                   'email': 'ann.filter@example.com'})
+        bob = self.env['student.profile'].create({'name': 'Bob Filter', 'grade_id': grade.id,
+                                                   'email': 'bob.filter@example.com'})
+        self.env['course.enrollment'].create({'course_id': self.course.id, 'student_id': ann.id})
+        self.env['course.enrollment'].create({'course_id': self.other_course.id, 'student_id': bob.id,
+                                              'status': 'cancelled'})
+        mine = self.S(self._lesson('Mine', tutor=self.tutor))
+        other = self.S(self._lesson('Other', course=self.other_course))
+        Session = self.env['virtual.classroom.session'].with_user(self.staff)
+        self.assertEqual(mine.student_ids, ann)
+        found = Session.search([('student_ids', 'ilike', 'Ann Filter')])
+        self.assertIn(mine, found)
+        self.assertNotIn(other, found)
+        self.assertNotIn(other, Session.search([('student_ids', 'ilike', 'Bob Filter')]),
+                         'Cancelled enrollments are ignored')
+        self.assertEqual(Session.search([('tutor_id', '=', self.tutor.id)]), mine)
+        self.assertIn(other, Session.search([('course_id', 'ilike', 'Old Course')]))
+        self.assertIn(mine, Session.search([('provider', '=', 'bbb')]))
+        groups = Session.read_group([('id', 'in', (mine | other).ids)], ['tutor_id'], ['tutor_id'])
+        self.assertEqual(len(groups), 2)
+
+    def test_class_filter_bar_options(self):
+        self._lesson('With tutor', tutor=self.tutor)
+        self._lesson('Not started yet', course=self.other_course, recorded=False)
+        options = self.env['virtual.classroom.session'].with_user(self.staff).get_class_filter_options()
+        self.assertIn({'id': self.course.id, 'name': self.course.display_name}, options['courses'])
+        self.assertIn({'id': self.tutor.id, 'name': self.tutor.display_name}, options['tutors'])
+        self.assertNotIn(self.lesson_tutor.id, [t['id'] for t in options['tutors']])
+        self.assertEqual({p['id'] for p in options['providers']}, {'bbb', 'zoom', 'google_meet'})
+        arch = self.env.ref('tuition_management.view_virtual_classroom_session_list').arch
+        self.assertIn('js_class="virtual_class_list"', arch)
+
     def test_restart_keeps_first_start_and_moves_last_start(self):
         occ = self._lesson('Live', days_ago=0, recorded=False)
         with patch(BBB_GET, side_effect=FakeBBB()):
