@@ -78,6 +78,14 @@
                                 <i class="fa fa-video-camera"/> Join Now
                             </a>
                         </t>
+                        <t t-elif="(join_locked or {}).get(next_session.id)">
+                            <a class="tm-btn tm-btn-outline tm-btn-locked" aria-disabled="true"
+                               t-att-data-join-href="'/my/student/lesson/%s/join-class' % next_session.id"
+                               t-att-data-join-opens-at="join_locked[next_session.id]"
+                               title="You can join this class from 15 minutes before it starts">
+                                <i class="fa fa-lock"/> <span class="tm-join-label">Join Class</span>
+                            </a>
+                        </t>
                         <t t-else="">
                             <a t-attf-href="/my/student/lesson/#{next_session.id}/join-class" target="_blank" class="tm-btn tm-btn-outline">
                                 <i class="fa fa-video-camera"/> Join Class

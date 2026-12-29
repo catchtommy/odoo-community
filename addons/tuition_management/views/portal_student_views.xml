@@ -74,8 +74,17 @@
                     <thead><tr><th>Date &amp; Time</th><th>Course</th><th>Tutor</th><th>Platform</th><th></th></tr></thead>
                     <tbody>
                         <t t-foreach="upcoming_sessions" t-as="s">
-                            <tr>
-                                <td class="fw-bold" style="white-space:nowrap;"><t t-esc="session_times.get(s.id, '—')"/></td>
+                            <t t-set="_is_current" t-value="s.id == current_session_id"/>
+                            <t t-set="_soon_min" t-value="not _is_current and (starts_soon or {}).get(s.id)"/>
+                            <tr t-att-class="'tm-row-current' if _is_current else ('tm-row-soon' if _soon_min else None)">
+                                <td class="fw-bold" style="white-space:nowrap;">
+                                    <t t-esc="session_times.get(s.id, '—')"/>
+                                    <span t-if="_is_current" class="tm-badge tm-badge-green" style="margin-left:6px;"><i class="fa fa-circle"/> Live Now</span>
+                                    <span t-elif="_soon_min" class="tm-badge tm-badge-orange" style="margin-left:6px;"
+                                          t-att-data-starts-at="s.start_datetime.strftime('%Y-%m-%dT%H:%M:%SZ')">
+                                        <i class="fa fa-clock-o"/> <span class="tm-starts-soon-text">Starts in <t t-esc="_soon_min"/> min</span>
+                                    </span>
+                                </td>
                                 <td><t t-esc="s.course_id.name or '—'"/></td>
                                 <td><t t-esc="s.tutor_id.name or '—'"/></td>
                                 <td>
@@ -87,7 +96,15 @@
                                     </span>
                                 </td>
                                 <td style="display:flex;gap:6px;align-items:center;">
-                                    <a t-attf-href="/my/student/lesson/#{s.id}/join-class" target="_blank" class="tm-btn tm-btn-primary tm-btn-sm">
+                                    <t t-if="(join_locked or {}).get(s.id)">
+                                    <a t-attf-class="tm-btn tm-btn-sm tm-btn-primary tm-btn-locked" aria-disabled="true"
+                                       t-att-data-join-href="'/my/student/lesson/%s/join-class' % s.id" t-att-data-join-opens-at="join_locked[s.id]"
+                                       title="You can join this class from 15 minutes before it starts">
+                                        <i class="fa fa-lock"/> <span class="tm-join-label">Join</span>
+                                    </a>
+                                    </t>
+                                    <a t-else="" t-attf-href="/my/student/lesson/#{s.id}/join-class" target="_blank"
+                                       t-attf-class="tm-btn tm-btn-sm #{'tm-btn-green' if _is_current else 'tm-btn-primary'}">
                                         <i class="fa fa-video-camera"/> Join
                                     </a>
                                     <a href="/my/student/schedule" class="tm-btn tm-btn-outline tm-btn-sm">View</a>

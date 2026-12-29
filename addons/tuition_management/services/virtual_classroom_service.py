@@ -26,6 +26,12 @@ LESSON_REJOIN_GRACE_MINUTES = 30
 # A lesson starting within this many minutes takes priority over one that
 # has just ended (back-to-back classes).
 LESSON_STARTING_SOON_MINUTES = 15
+# On the portal home pages, a class starting within this many minutes is
+# highlighted with a "Starts in N min" countdown.
+LESSON_STARTS_SOON_HIGHLIGHT_MINUTES = 60
+# Students may join a class from this many minutes before it starts; the
+# Join button stays disabled until then.
+STUDENT_JOIN_OPENS_MINUTES = 15
 
 # Lesson recordings (BigBlueButton only).
 RECORDING_DAYS_DEFAULT = 30
@@ -263,6 +269,58 @@ class VirtualClassroomService(models.AbstractModel):
         return lessons.sorted(key=rank)
 
     @api.model
+    def lessons_starting_soon(self, lessons):
+        """{lesson id: whole minutes until it starts} for the lessons that
+        start within LESSON_STARTS_SOON_HIGHLIGHT_MINUTES (not yet started,
+        not cancelled)."""
+        now = fields.Datetime.now()
+        horizon = now + timedelta(minutes=LESSON_STARTS_SOON_HIGHLIGHT_MINUTES)
+        result = {}
+        for lesson in lessons:
+            start = lesson.start_datetime
+            if lesson.lesson_status != 'cancelled' and start and now < start <= horizon:
+                # Round up: 30 seconds to go reads "1 min", not "0 min".
+                result[lesson.id] = max(1, -(-int((start - now).total_seconds()) // 60))
+        return result
+
+    @api.model
+    def dashboard_refresh_in(self, lessons):
+        """Seconds until the home page showing ``lessons`` next changes
+        (a class comes within the starts-soon hour, starts, ends, or leaves
+        its rejoin grace), or 0 if none of those is ahead. The page reloads
+        itself then, instead of polling the server on a timer."""
+        now = fields.Datetime.now()
+        moments = []
+        for lesson in lessons:
+            start, stop = lesson.start_datetime, lesson.stop_datetime
+            if lesson.lesson_status == 'cancelled' or not start:
+                continue
+            moments += [start - timedelta(minutes=LESSON_STARTS_SOON_HIGHLIGHT_MINUTES), start]
+            if stop:
+                moments += [stop, stop + timedelta(minutes=LESSON_REJOIN_GRACE_MINUTES)]
+        ahead = [m for m in moments if m > now]
+        return int((min(ahead) - now).total_seconds()) + 1 if ahead else 0
+
+    @api.model
+    def student_join_opens_at(self, lesson):
+        """UTC datetime from which a student may join ``lesson``."""
+        return lesson.start_datetime - timedelta(minutes=STUDENT_JOIN_OPENS_MINUTES)
+
+    @api.model
+    def student_join_locked(self, lessons):
+        """{lesson id: 'YYYY-MM-DDTHH:MM:SSZ' (UTC) when Join opens} for the
+        lessons a student cannot join yet: they start more than
+        STUDENT_JOIN_OPENS_MINUTES from now."""
+        now = fields.Datetime.now()
+        result = {}
+        for lesson in lessons:
+            if lesson.start_datetime:
+                opens_at = self.student_join_opens_at(lesson)
+                if opens_at > now:
+                    result[lesson.id] = opens_at.strftime('%Y-%m-%dT%H:%M:%SZ')
+        return result
+
+    @api.model
     def lesson_slots(self, domain):
         """Previous, current and next class among the lessons matching
         ``domain`` (cancelled lessons excluded), however far away — for the
@@ -451,6 +509,8 @@ class VirtualClassroomService(models.AbstractModel):
             raise AccessError('You cannot join this class.')
         if occurrence.lesson_status == 'cancelled':
             raise UserError('This class has been cancelled.')
+        if occurrence.start_datetime and fields.Datetime.now() < self.student_join_opens_at(occurrence):
+            raise UserError('You can join this class from %d minutes before it starts.' % STUDENT_JOIN_OPENS_MINUTES)
 
         provider_code = self._selected_provider(occurrence)
         meeting = occurrence.virtual_meeting_id

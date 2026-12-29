@@ -970,11 +970,75 @@ class TestPortalLessonInProgress(RecordingFixtures, HttpCase):
         page = self.url_open('/my').text
         for occ in (maths, eng, sci):  # Maths can still be rejoined (ended 5 min ago)
             self.assertIn('/my/student/lesson/%s/join-class' % occ.id, page)
-        # Science has a Join button both in the card's Next slot and in its
-        # Upcoming Sessions row.
+        # Science (next week) has a Join button both in the card's Next slot
+        # and in its Upcoming Sessions row, locked until 15 minutes before it starts.
         self.assertGreaterEqual(page.count('/my/student/lesson/%s/join-class' % sci.id), 2)
+        self.assertNotIn(' href="/my/student/lesson/%s/join-class"' % sci.id, page)
+        self.assertGreaterEqual(page.count('data-join-href="/my/student/lesson/%s/join-class"' % sci.id), 2)
+        self.assertIn(' href="/my/student/lesson/%s/join-class"' % eng.id, page)
         self.assertNotIn('Waiting Room', page)
         self.assertIn('Join Class', page)
+
+    def test_student_join_opens_15_minutes_before_class(self):
+        now = fields.Datetime.now()
+        Occ = self.env['class.schedule.occurrence']
+        service = self.env['virtual.classroom.service']
+
+        def lesson(start_min, name):
+            start = now + timedelta(minutes=start_min)
+            return Occ.create({'name': name, 'course_id': self.course.id, 'start_datetime': start,
+                               'stop_datetime': start + timedelta(minutes=60)})
+
+        later = lesson(40, 'In forty minutes')
+        soon = lesson(10, 'In ten minutes')
+        locked = service.student_join_locked(later | soon | self.running)
+        self.assertEqual(list(locked), [later.id], 'Only the class more than 15 minutes away is locked')
+        with self.assertRaisesRegex(UserError, '15 minutes before it starts'):
+            service.get_student_join_url(later, self.student)
+        # Both are highlighted as starting within the hour.
+        self.assertEqual(service.lessons_starting_soon(later | soon | self.running), {later.id: 40, soon.id: 10})
+
+        self.running.unlink()
+        self.authenticate('late_student', 'late_student')
+        page = self.url_open('/my').text
+        self.assertIn(' href="/my/student/lesson/%s/join-class"' % soon.id, page)
+        self.assertIn('data-join-href="/my/student/lesson/%s/join-class"' % later.id, page)
+        self.assertIn('tm-row-soon', page)
+        self.assertIn('Starts in 40 min', page)
+        self.assertIn('Starts in 10 min', page)
+        # The page reloads itself when the 10-minute class starts.
+        refresh_in = service.dashboard_refresh_in(later | soon)
+        self.assertTrue(10 * 60 - 60 < refresh_in <= 10 * 60 + 1, refresh_in)
+        self.assertIn('id="tm-dashboard-refresh"', page)
+        self.assertEqual(service.dashboard_refresh_in(Occ), 0, 'Nothing ahead: no reload')
+
+    def test_course_page_join_points_at_running_class(self):
+        # During a running class the course page's Join button must open that
+        # class, not next week's lesson (which students may not join yet).
+        now = fields.Datetime.now()
+        start = now + timedelta(days=7)
+        next_week = self.env['class.schedule.occurrence'].create({
+            'name': 'Next week', 'course_id': self.course.id,
+            'start_datetime': start, 'stop_datetime': start + timedelta(hours=1)})
+        enrollment = self.env['course.enrollment'].search([
+            ('course_id', '=', self.course.id), ('student_id', '=', self.student.id)])
+        self.authenticate('late_student', 'late_student')
+
+        page = self.url_open('/my/courses/%s' % enrollment.id).text
+        self.assertIn(' href="/my/student/lesson/%s/join-class"' % self.running.id, page)
+        self.assertNotIn('/my/student/lesson/%s/join-class' % next_week.id, page)
+
+        # Attendance saved (completed): still the running class.
+        self.running.lesson_status = 'completed'
+        page = self.url_open('/my/courses/%s' % enrollment.id).text
+        self.assertIn(' href="/my/student/lesson/%s/join-class"' % self.running.id, page)
+
+        # After the class: next week's lesson, locked until 15 minutes before.
+        self.running.write({'start_datetime': now - timedelta(hours=3),
+                            'stop_datetime': now - timedelta(hours=2)})
+        page = self.url_open('/my/courses/%s' % enrollment.id).text
+        self.assertIn('data-join-href="/my/student/lesson/%s/join-class"' % next_week.id, page)
+        self.assertNotIn(' href="/my/student/lesson/%s/join-class"' % next_week.id, page)
 
     def test_tutor_pages_show_running_lesson_with_start(self):
         self.authenticate('rec_tutor', 'rec_tutor')

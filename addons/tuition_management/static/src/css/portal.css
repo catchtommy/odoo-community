@@ -445,6 +445,19 @@ body.tm-portal-layout footer.o_footer {
 
 .tm-table tr:hover td { background: var(--tm-primary-light); }
 
+/* The class running now, in an upcoming-sessions list */
+.tm-table tr.tm-row-current td { background: #F1F8F1; }
+.tm-table tr.tm-row-current td:first-child { box-shadow: inset 4px 0 0 var(--tm-green-dark, #4CAF50); }
+.tm-table tr.tm-row-current:hover td { background: #E4F2E4; }
+
+/* Student Join button before the class opens (1 hour before start) */
+.tm-btn.tm-btn-locked { opacity: 0.45; cursor: not-allowed; pointer-events: auto; filter: grayscale(0.4); }
+
+/* A class starting within the hour, in an upcoming-sessions list */
+.tm-table tr.tm-row-soon td { background: #FFF8E6; }
+.tm-table tr.tm-row-soon td:first-child { box-shadow: inset 4px 0 0 #F0A500; }
+.tm-table tr.tm-row-soon:hover td { background: #FFF0CC; }
+
 /* ============================================================
    BADGES
    ============================================================ */

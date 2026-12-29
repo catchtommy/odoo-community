@@ -101,8 +101,8 @@ class TuitionPortal(CustomerPortal, PortalMixin):
             # Previous / current / next class across the student's courses
             # (back-to-back classes of different subjects): the student picks
             # which one to join.
-            values.update(self._lesson_slot_values(
-                request.env['virtual.classroom.service'].student_lesson_slots(course_ids)))
+            student_slots = request.env['virtual.classroom.service'].student_lesson_slots(course_ids)
+            values.update(self._lesson_slot_values(student_slots))
             start_of_week = today - timedelta(days=today.weekday())
             end_of_week = start_of_week + timedelta(days=6)
             week_start_utc, week_end_utc = self._tz_date_bounds(start_of_week, end_of_week)
@@ -116,7 +116,11 @@ class TuitionPortal(CustomerPortal, PortalMixin):
                 ('lesson_status', '=', 'scheduled'),
                 *request.env['virtual.classroom.service'].lesson_not_over_domain(),
             ], order='start_datetime asc', limit=15)
-            upcoming_sessions = request.env['virtual.classroom.service'].order_lessons_for_now(upcoming_sessions)[:5]
+            upcoming_sessions = request.env['virtual.classroom.service'].order_lessons_for_now(upcoming_sessions)
+            # The running class is always listed first (highlighted), even once
+            # attendance has been saved, so it can be joined from here too.
+            current_session = student_slots['current']
+            upcoming_sessions = (current_session | (upcoming_sessions - current_session))[:5]
             session_times = {}
             for session in upcoming_sessions:
                 session_times[session.id] = self._fmt_dt(session.start_datetime, '%a %d %b, %H:%M %Z')
@@ -133,6 +137,13 @@ class TuitionPortal(CustomerPortal, PortalMixin):
                 'week_lesson_count': week_lesson_count,
                 'upcoming_sessions': upcoming_sessions,
                 'session_times': session_times,
+                'current_session_id': current_session.id,
+                'starts_soon': request.env['virtual.classroom.service'].lessons_starting_soon(
+                    upcoming_sessions | student_slots['next']),
+                'join_locked': request.env['virtual.classroom.service'].student_join_locked(
+                    upcoming_sessions | student_slots['next']),
+                'dashboard_refresh_in': request.env['virtual.classroom.service'].dashboard_refresh_in(
+                    upcoming_sessions | student_slots['previous'] | student_slots['current'] | student_slots['next']),
             })
             return request.render('tuition_management.portal_student_dashboard', values)
 
@@ -162,14 +173,18 @@ class TuitionPortal(CustomerPortal, PortalMixin):
                 ('start_datetime', '<=', next_week_end_utc),
             ], order='start_datetime asc', limit=20)
             # Running / starting-soon classes first, then later ones.
-            upcoming_lessons = request.env['virtual.classroom.service'].order_lessons_for_now(upcoming_lessons)[:10]
+            upcoming_lessons = request.env['virtual.classroom.service'].order_lessons_for_now(upcoming_lessons)
+            # Previous / current / next class (home page card). The running
+            # class is always listed first (highlighted) so it can be started
+            # from the upcoming list too.
+            tutor_slots = request.env['virtual.classroom.service'].tutor_lesson_slots(tutor)
+            current_lesson = tutor_slots['current']
+            upcoming_lessons = (current_lesson | (upcoming_lessons - current_lesson))[:10]
             # Pre-format lesson times in the tutor's timezone for the template
             lesson_times = {}
             for lesson in upcoming_lessons:
                 lesson_times[lesson.id] = self._fmt_dt(lesson.start_datetime, '%a %d %b %Y, %H:%M %Z')
-            # Previous / current / next class (home page card).
-            values.update(self._lesson_slot_values(
-                request.env['virtual.classroom.service'].tutor_lesson_slots(tutor)))
+            values.update(self._lesson_slot_values(tutor_slots))
             values.update({
                 'tutor': tutor,
                 'tutor_course_count': len(courses),
@@ -179,6 +194,11 @@ class TuitionPortal(CustomerPortal, PortalMixin):
                 'this_week_lesson_count': this_week_lesson_count,
                 'upcoming_lessons': upcoming_lessons,
                 'lesson_times': lesson_times,
+                'current_lesson_id': current_lesson.id,
+                'starts_soon': request.env['virtual.classroom.service'].lessons_starting_soon(
+                    upcoming_lessons | tutor_slots['next']),
+                'dashboard_refresh_in': request.env['virtual.classroom.service'].dashboard_refresh_in(
+                    upcoming_lessons | tutor_slots['previous'] | tutor_slots['current'] | tutor_slots['next']),
                 'user_tz': self._get_user_tz(),
             })
             return request.render('tuition_management.portal_tutor_home_dashboard', values)

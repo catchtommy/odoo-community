@@ -187,13 +187,18 @@ class StudentPortal(http.Controller, PortalMixin):
             ('student_id', '=', enrollment.student_id.id),
         ])
 
-        # Next upcoming session for the Join button on course detail
-        from datetime import datetime as _dt
+        # Lesson for the Join button on course detail: the running class
+        # while there is one (also once attendance is saved, until its rejoin
+        # time is over), otherwise the next one — same order as the home page.
+        # (Pointing at the next lesson during a running class sent students to
+        # a lesson they may not join yet.)
+        service = request.env['virtual.classroom.service']
         next_session = request.env['class.schedule.occurrence'].sudo().search([
             ('course_id', '=', course.id),
-            ('lesson_status', '=', 'scheduled'),
-            ('start_datetime', '>=', _dt.utcnow()),
-        ], order='start_datetime asc', limit=1)
+            ('lesson_status', '!=', 'cancelled'),
+            *service.lesson_not_over_domain(),
+        ], order='start_datetime asc', limit=10)
+        next_session = service.order_lessons_for_now(next_session)[:1]
         provider_code = course.virtual_provider_default or 'bbb'
         course_meeting_live = False
         if next_session:
@@ -220,6 +225,7 @@ class StudentPortal(http.Controller, PortalMixin):
             'page_title': course.name,
             'next_session': next_session,
             'course_meeting_live': course_meeting_live,
+            'join_locked': request.env['virtual.classroom.service'].student_join_locked(next_session),
             'study_materials': study_materials,
             'can_upload_material': enrollment.status == 'active',
             'material_types': request.env['course.study.material']._fields['material_type'].selection,

@@ -8,7 +8,7 @@
 <template id="portal_sidebar_layout">
     <t t-call="web.layout">
         <t t-set="head_portal">
-            <link rel="stylesheet" href="/tuition_management/static/src/css/portal.css?v=8"/>
+            <link rel="stylesheet" href="/tuition_management/static/src/css/portal.css?v=11"/>
             <t t-call="tuition_management.portal_tuition_css"/>
             <script type="text/javascript" src="/tuition_management/static/src/js/portal_assignment_annotator.js"/>
             <t t-out="head or ''"/>
@@ -203,6 +203,58 @@
                             alert('Attendance cannot be marked for a future class. Please wait until the class has started.');
                         }
                     });
+                    // "Starts in N min" badges (classes starting within the hour):
+                    // count down live from the badge's data-starts-at (UTC).
+                    function tmUpdateStartsSoon() {
+                        document.querySelectorAll('[data-starts-at]').forEach(function(badge) {
+                            var text = badge.querySelector('.tm-starts-soon-text');
+                            if (!text) { return; }
+                            var mins = Math.ceil((new Date(badge.getAttribute('data-starts-at')) - new Date()) / 60000);
+                            text.textContent = mins > 0 ? 'Starts in ' + mins + ' min' : 'Starting now';
+                        });
+                    }
+                    // Student Join buttons locked until 15 minutes before the class:
+                    // unlock in place once that time comes (the server checks too).
+                    function tmUnlockJoinButtons() {
+                        document.querySelectorAll('a.tm-btn-locked[data-join-opens-at]').forEach(function(btn) {
+                            if (new Date(btn.getAttribute('data-join-opens-at')) > new Date()) { return; }
+                            btn.setAttribute('href', btn.getAttribute('data-join-href'));
+                            btn.setAttribute('target', '_blank');
+                            btn.removeAttribute('aria-disabled');
+                            btn.removeAttribute('title');
+                            btn.classList.remove('tm-btn-locked');
+                            var icon = btn.querySelector('.fa-lock');
+                            if (icon) { icon.classList.replace('fa-lock', 'fa-video-camera'); }
+                            var note = btn.parentElement.querySelector('.tm-join-note');
+                            if (note) { note.remove(); }
+                        });
+                    }
+                    document.addEventListener('click', function(e) {
+                        var locked = e.target.closest('a.tm-btn-locked');
+                        if (locked) {
+                            e.preventDefault();
+                            alert('You can join this class from 15 minutes before it starts.');
+                        }
+                    });
+                    // Home page: reload once when its classes change (one comes within
+                    // the hour, starts or ends), as the server worked out. Relative
+                    // seconds, so a wrong device clock can't cause a reload loop; a
+                    // random 0-60 s delay so a whole class doesn't reload in the same
+                    // second; only while the tab is visible (or as soon as it is).
+                    var tmRefreshEl = document.getElementById('tm-dashboard-refresh');
+                    var tmRefreshAt = tmRefreshEl
+                        ? Date.now() + (Math.max(parseInt(tmRefreshEl.getAttribute('data-refresh-in'), 10) || 0, 30) + Math.random() * 60) * 1000
+                        : 0;
+                    function tmMaybeRefresh() {
+                        if (tmRefreshAt &amp;&amp; Date.now() >= tmRefreshAt &amp;&amp; document.visibilityState === 'visible') {
+                            tmRefreshAt = 0;
+                            window.location.reload();
+                        }
+                    }
+                    document.addEventListener('visibilitychange', tmMaybeRefresh);
+                    tmUpdateStartsSoon();
+                    tmUnlockJoinButtons();
+                    setInterval(function() { tmUpdateStartsSoon(); tmUnlockJoinButtons(); tmMaybeRefresh(); }, 30000);
                     // "Back" links: prefer returning to wherever the user actually came
                     // from (browser history) over a fixed destination — the href is kept
                     // as a fallback for when there's no history to go back to (e.g. the

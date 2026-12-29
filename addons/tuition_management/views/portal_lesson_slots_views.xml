@@ -23,6 +23,9 @@
                     .tm-slot-label { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.5px;
                                      color:var(--tm-text-light); display:flex; align-items:center; gap:6px; }
                     .tm-slot-current .tm-slot-label { color:var(--tm-green-dark); }
+                    .tm-slot-soon { border:2px solid #F0A500; background:#FFF8E6;
+                                    box-shadow:0 2px 10px rgba(240,165,0,0.15); }
+                    .tm-slot-soon .tm-slot-label { color:#B37A00; }
                     .tm-slot-course { font-weight:700; font-size:14px; }
                     .tm-slot-time { font-size:12px; color:var(--tm-grey); }
                     .tm-slot-empty { color:var(--tm-text-light); font-size:12px; font-style:italic; }
@@ -33,13 +36,22 @@
                                               width:100%; max-width:100%; box-sizing:border-box;
                                               white-space:normal; text-align:center; line-height:1.3; }
                 </style>
+                <!-- The page reloads itself when a class comes within the hour,
+                     starts or ends (see portal_layout.xml). -->
+                <div t-if="dashboard_refresh_in" id="tm-dashboard-refresh" hidden="hidden"
+                     t-att-data-refresh-in="dashboard_refresh_in"/>
                 <div class="tm-slots">
                     <t t-foreach="[('previous', 'Previous', 'fa-history'), ('current', 'Current', 'fa-circle'), ('next', 'Next', 'fa-forward')]" t-as="slot">
                         <t t-set="_lesson" t-value="lesson_slots.get(slot[0])"/>
-                        <div t-attf-class="tm-slot #{'tm-slot-current' if slot[0] == 'current' and _lesson else ''}">
+                        <t t-set="_soon_min" t-value="slot[0] == 'next' and _lesson and (starts_soon or {}).get(_lesson.id)"/>
+                        <div t-attf-class="tm-slot #{'tm-slot-current' if slot[0] == 'current' and _lesson else ('tm-slot-soon' if _soon_min else '')}">
                             <div class="tm-slot-label">
                                 <i t-attf-class="fa #{slot[2]}"/> <t t-esc="slot[1]"/>
                                 <t t-if="slot[0] == 'current' and _lesson"><span class="tm-badge tm-badge-green" style="margin-left:auto;">In progress</span></t>
+                                <span t-if="_soon_min" class="tm-badge tm-badge-orange" style="margin-left:auto;"
+                                      t-att-data-starts-at="_lesson.start_datetime.strftime('%Y-%m-%dT%H:%M:%SZ')">
+                                    <i class="fa fa-clock-o"/> <span class="tm-starts-soon-text">Starts in <t t-esc="_soon_min"/> min</span>
+                                </span>
                             </div>
                             <t t-if="_lesson">
                                 <div class="tm-slot-course"><t t-esc="_lesson.course_id.name or '—'"/></div>
@@ -70,6 +82,15 @@
                                                 <t t-else=""> Start Class</t>
                                             </button>
                                         </form>
+                                    </t>
+                                    <t t-elif="(join_locked or {}).get(_lesson.id)">
+                                        <a class="tm-btn tm-btn-sm tm-btn-outline tm-btn-locked" aria-disabled="true"
+                                           t-att-data-join-href="'/my/student/lesson/%s/join-class' % _lesson.id"
+                                           t-att-data-join-opens-at="join_locked[_lesson.id]"
+                                           title="You can join this class from 15 minutes before it starts">
+                                            <i class="fa fa-lock"/> <span class="tm-join-label">Join Class</span>
+                                        </a>
+                                        <div class="tm-slot-time tm-join-note" style="margin-top:4px;text-align:center;">Opens 15 minutes before the class starts</div>
                                     </t>
                                     <t t-else="">
                                         <a t-attf-href="/my/student/lesson/#{_lesson.id}/join-class" target="_blank"

@@ -95,9 +95,16 @@
                             <thead><tr><th>Date</th><th>Course</th><th>Provider</th><th>Status</th><th></th></tr></thead>
                             <tbody>
                                 <t t-foreach="upcoming_lessons" t-as="lesson">
-                                    <tr>
+                                    <t t-set="_is_current" t-value="lesson.id == current_lesson_id"/>
+                                    <t t-set="_soon_min" t-value="not _is_current and (starts_soon or {}).get(lesson.id)"/>
+                                    <tr t-att-class="'tm-row-current' if _is_current else ('tm-row-soon' if _soon_min else None)">
                                         <td style="white-space:nowrap;" class="fw-bold">
                                             <t t-esc="lesson_times.get(lesson.id, '—')"/>
+                                            <span t-if="_is_current" class="tm-badge tm-badge-green" style="margin-left:6px;"><i class="fa fa-circle"/> Live Now</span>
+                                            <span t-elif="_soon_min" class="tm-badge tm-badge-orange" style="margin-left:6px;"
+                                          t-att-data-starts-at="lesson.start_datetime.strftime('%Y-%m-%dT%H:%M:%SZ')">
+                                        <i class="fa fa-clock-o"/> <span class="tm-starts-soon-text">Starts in <t t-esc="_soon_min"/> min</span>
+                                    </span>
                                         </td>
                                         <td><t t-esc="lesson.course_id.name or '—'"/></td>
                                         <td>
@@ -114,9 +121,9 @@
                                             </span>
                                         </td>
                                         <td style="display:flex;gap:6px;align-items:center;">
-                                            <form t-if="lesson.lesson_status not in ('cancelled', 'completed')" t-attf-action="/my/tutor/lesson/#{lesson.id}/start-class" method="post" target="_blank">
+                                            <form t-if="_is_current or lesson.lesson_status not in ('cancelled', 'completed')" t-attf-action="/my/tutor/lesson/#{lesson.id}/start-class" method="post" target="_blank">
                                                 <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
-                                                <button type="submit" class="tm-btn tm-btn-primary tm-btn-sm"><i class="fa fa-play"/> Start</button>
+                                                <button type="submit" class="tm-btn tm-btn-primary tm-btn-sm"><i class="fa fa-play"/> <t t-if="_is_current">Start / Rejoin</t><t t-else="">Start</t></button>
                                             </form>
                                             <a t-attf-href="/my/tutor/lesson/#{lesson.id}/attendance" class="tm-btn tm-btn-outline tm-btn-sm"
                                                t-attf-data-attendance-start="#{lesson.start_datetime.strftime('%Y-%m-%dT%H:%M:%SZ') if lesson.start_datetime else ''}">
