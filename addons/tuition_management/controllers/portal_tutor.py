@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from odoo import http, fields
+from odoo.exceptions import UserError
 from odoo.http import request
 from werkzeug.urls import url_quote_plus
 from datetime import timedelta
@@ -398,7 +399,12 @@ class TutorPortal(http.Controller, PortalMixin):
         if allowed:
             recording, message = service.resolve_recording(session)
         if recording:
-            return request.redirect(recording.playback_url, local=False)
+            try:
+                url = service.recording_watch_url(recording, 'tutor', tutor=tutor)
+            except UserError as exc:
+                url, message = False, str(exc)
+            if url:
+                return request.redirect(url, local=False)
         return request.redirect('/my/tutor/recordings?vc_error=%s' % url_quote_plus(message))
 
     # ──────────────────────────────────────────────

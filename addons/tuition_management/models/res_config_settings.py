@@ -40,6 +40,14 @@ class ResConfigSettings(models.TransientModel):
              'tutor portal Recordings page). Older ones are hidden. Match your BBB '
              "server's recording cleanup.",
     )
+    vc_bbb_recording_link_secret = fields.Char(
+        string='Recording link secret',
+        config_parameter='tuition_management.bbb_recording_link_secret',
+        help='Shared with the BBB server (odoo-recordings.nginx), so people Odoo '
+             'allows can watch recordings without a BBB login while recordings stay '
+             'private. Must match the secret on the BBB server. Leave blank to use '
+             "BBB's plain recording links.",
+    )
     vc_google_service_account_email = fields.Char(
         string='Service Account Email',
         config_parameter='tuition_management.google_service_account_email',

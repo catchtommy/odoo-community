@@ -31,6 +31,12 @@
                                 <field name="vc_bbb_recording_days"/> days
                             </div>
                         </setting>
+                        <setting string="Private Recording Links"
+                                 help="Recordings stay private on the BBB server; Watch hands out a link signed with this secret that works for 3 hours, so people Odoo allows don't need a BBB login. Must match the secret in the BBB server's odoo-recordings.nginx (see the module's doc/bbb_recordings_nginx.md). Leave blank to use BBB's plain recording links.">
+                            <div class="content-group">
+                                <field name="vc_bbb_recording_link_secret" password="True" placeholder="Secret shared with the BBB server"/>
+                            </div>
+                        </setting>
                     </block>
                     <block title="Google Meet" name="tuition_google_meet_settings">
                         <setting string="Google Workspace Service Account"

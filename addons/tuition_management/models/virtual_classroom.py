@@ -191,8 +191,10 @@ class VirtualClassroomSession(models.Model):
     room_expires_at = fields.Datetime(related='meeting_id.expires_at', string='Room Expires')
     room_zoom_host_email = fields.Char(related='meeting_id.zoom_host_email', string='Zoom Host')
     room_google_account_id = fields.Many2one(related='meeting_id.google_account_id', string='Google Account')
+    # Not shown: the room can be first opened days before the lesson, so the
+    # class pages show last_started_at ("Started At") instead.
     started_at = fields.Datetime(
-        string='Started', readonly=True, index=True,
+        string='First Opened', readonly=True, index=True,
         help='When this lesson was first started online (any platform).')
     bbb_meeting_id = fields.Char(string='BBB Meeting ID', readonly=True,
                                  help='The BBB room (meetingID) this lesson last ran in.')
@@ -202,7 +204,7 @@ class VirtualClassroomSession(models.Model):
              'restarted after its room was forcibly ended or reset gets a new '
              'room ID, and its earlier recordings stay under the old one.')
     last_started_at = fields.Datetime(
-        string='Last Started', readonly=True, index=True,
+        string='Started At', readonly=True, index=True,
         help='When this lesson was last started online (a tutor rejoining or '
              'restarting the class).')
     recordings_searched_at = fields.Datetime(
@@ -344,11 +346,12 @@ class VirtualClassroomSession(models.Model):
         stored link that BBB may already have deleted."""
         self.ensure_one()
         require_permission(self.env.user, 'recording_view')
-        recording, message = self.env['virtual.classroom.service'].resolve_recording(self)
+        service = self.env['virtual.classroom.service']
+        recording, message = service.resolve_recording(self)
         if recording:
             return {
                 'type': 'ir.actions.act_url',
-                'url': recording.playback_url,
+                'url': service.recording_watch_url(recording, 'staff'),
                 'target': 'new',
             }
         return {
@@ -431,9 +434,10 @@ class VirtualClassroomRecording(models.Model):
 
 class VirtualClassroomJoinLog(models.Model):
     """Join log: one row each time someone opens a class from Odoo (tutor /
-    staff Start, student Join), at the exact time they clicked. Separate from
-    the lesson's own attendance (attendance_ids / Mark Attendance). Recorded
-    on Odoo's side only — BBB isn't asked, so leave times aren't known."""
+    staff Start, student Join) or opens its recording (Watch), at the exact
+    time they clicked. Separate from the lesson's own attendance
+    (attendance_ids / Mark Attendance). Recorded on Odoo's side only — BBB
+    isn't asked, so leave times aren't known."""
     _name = 'virtual.classroom.join.log'
     _description = 'Virtual Class Join Log'
     _order = 'joined_at desc, id desc'
@@ -460,6 +464,12 @@ class VirtualClassroomJoinLog(models.Model):
         ('student', 'Student'),
         ('staff', 'Staff'),
     ], required=True, readonly=True)
+    action = fields.Selection([
+        ('join', 'Joined class'),
+        ('watch', 'Watched recording'),
+    ], string='What', required=True, default='join', readonly=True)
+    recording_id = fields.Many2one(
+        'virtual.classroom.recording', string='Recording', readonly=True, ondelete='set null')
     person_name = fields.Char(string='Person', readonly=True)
     user_id = fields.Many2one('res.users', string='User', readonly=True, ondelete='set null')
     tutor_id = fields.Many2one('tutor.profile', string='Tutor', readonly=True, ondelete='set null')

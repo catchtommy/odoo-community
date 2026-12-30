@@ -38,8 +38,7 @@
                 <field name="tutor_id" string="Teacher"/>
                 <field name="student_ids" string="Students" widget="many2many_tags" optional="hide"/>
                 <field name="provider" string="Platform"/>
-                <field name="started_at" string="Started"/>
-                <field name="last_started_at" string="Last Started"/>
+                <field name="last_started_at" string="Started At"/>
                 <field name="state" string="Room Status" widget="badge" optional="hide"
                        decoration-success="state == 'ready'"
                        decoration-danger="state == 'failed'"
@@ -65,7 +64,7 @@
                         domain="[('last_started_at', '&gt;=', datetime.datetime.combine(context_today(), datetime.time(0, 0, 0)).to_utc().strftime('%Y-%m-%d %H:%M:%S'))]"/>
                 <filter name="last_7_days" string="Last 7 Days"
                         domain="[('last_started_at', '&gt;=', datetime.datetime.combine(context_today() - relativedelta(days=7), datetime.time(0, 0, 0)).to_utc().strftime('%Y-%m-%d %H:%M:%S'))]"/>
-                <filter name="started" string="Started" date="started_at"/>
+                <filter name="started" string="Started At" date="last_started_at"/>
                 <separator/>
                 <filter name="recorded" string="Recorded" domain="[('recording_started_at', '!=', False)]"
                         groups="tuition_management.group_tuition_recording_view,base.group_system"/>
@@ -73,7 +72,7 @@
                     <filter name="group_course" string="Course" context="{'group_by': 'course_id'}"/>
                     <filter name="group_tutor" string="Tutor" context="{'group_by': 'tutor_id'}"/>
                     <filter name="group_provider" string="Platform" context="{'group_by': 'provider'}"/>
-                    <filter name="group_started" string="Started (Day)" context="{'group_by': 'started_at:day'}"/>
+                    <filter name="group_started" string="Started (Day)" context="{'group_by': 'last_started_at:day'}"/>
                 </group>
             </search>
         </field>
@@ -93,8 +92,7 @@
                         <group>
                             <field name="occurrence_id" string="Lesson" readonly="1" options="{'no_open': True}"/>
                             <field name="tutor_id" string="Teacher" readonly="1" options="{'no_open': True}"/>
-                            <field name="started_at" string="Started" readonly="1"/>
-                            <field name="last_started_at" string="Last Started" readonly="1"/>
+                            <field name="last_started_at" string="Started At" readonly="1"/>
                         </group>
                         <group>
                             <field name="provider" string="Platform" readonly="1"/>
@@ -140,12 +138,14 @@
                     <div groups="tuition_management.group_tuition_recording_view,base.group_system">
                         <separator string="Join Log"/>
                         <div class="text-muted mb-2">
-                            Each time someone opened this class from Odoo. Leave times aren't available from BBB.
+                            Each time someone opened this class, or watched its recording, from Odoo. Leave times aren't available from BBB.
                         </div>
                         <field name="join_log_ids" readonly="1" nolabel="1">
                             <list create="false" delete="false" no_open="1" default_order="joined_at desc">
-                                <field name="joined_at" string="Joined At"/>
+                                <field name="joined_at" string="When"/>
                                 <field name="person_name" string="Person"/>
+                                <field name="action" widget="badge"
+                                       decoration-primary="action == 'watch'"/>
                                 <field name="role" widget="badge"
                                        decoration-info="role == 'tutor'"
                                        decoration-success="role == 'student'"

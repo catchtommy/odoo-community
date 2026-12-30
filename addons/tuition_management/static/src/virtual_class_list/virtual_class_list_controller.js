@@ -53,7 +53,7 @@ export class VirtualClassListController extends ListController {
         if (f.tutorId) domain.push(["tutor_id", "=", parseInt(f.tutorId)]);
         if (f.provider) domain.push(["provider", "=", f.provider]);
         if (f.dateFrom) domain.push(["last_started_at", ">=", this._dayStartUtc(f.dateFrom)]);
-        if (f.dateTo) domain.push(["started_at", "<", this._dayStartUtc(f.dateTo, 1)]);
+        if (f.dateTo) domain.push(["last_started_at", "<", this._dayStartUtc(f.dateTo, 1)]);
         await this.model.load({ domain: [...(this.props.domain || []), ...domain] });
     }
 

@@ -2,6 +2,7 @@
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
+import time
 
 import requests
 
@@ -15,6 +16,9 @@ from odoo.addons.tuition_management.services.virtual_classroom_service import (
 
 BBB_GET = 'odoo.addons.tuition_management.providers.bbb.requests.get'
 PLAYBACK = 'https://bbb.example.com/playback/presentation/2.3/%s'
+# A real-format BBB record ID (signed links only accept these).
+REAL_RID = '029229ce150cb3008730779fdfe206bac47ccb90-1798327026359'
+LINK_SECRET = 'test-link-secret'
 
 
 def _response(text):
@@ -505,6 +509,58 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
             self.assertEqual(action['type'], 'ir.actions.act_url')
             self.assertEqual(action['url'], PLAYBACK % 'rec-1')
 
+    # ── Private recordings: signed Watch links ──────────────────────────
+
+    def test_signature_matches_nginx_secure_link(self):
+        """Same value nginx computes for secure_link_md5
+        "$secure_link_expires$rec_id SECRET" (base64url MD5, no padding)."""
+        from odoo.addons.tuition_management.providers.bbb import nginx_secure_link_md5
+        import base64
+        import hashlib
+        expected = base64.urlsafe_b64encode(hashlib.md5(
+            ('1800000000%s %s' % (REAL_RID, LINK_SECRET)).encode()).digest()).decode().rstrip('=')
+        self.assertEqual(nginx_secure_link_md5(1800000000, REAL_RID, LINK_SECRET), expected)
+        self.assertNotIn('=', expected)
+        self.assertEqual(len(expected), 22)
+
+    def test_watch_hands_out_signed_link_and_logs_it(self):
+        from odoo.addons.tuition_management.providers.bbb import nginx_secure_link_md5
+        self.env['ir.config_parameter'].sudo().set_param(
+            'tuition_management.bbb_recording_link_secret', LINK_SECRET)
+        occ = self._lesson('L1')
+        self._resolve(occ, FakeBBB([_recording_xml(REAL_RID, 'room-1', occ.id)]))
+        before = int(time.time())
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            action = self.S(occ).with_user(self.viewer).action_watch_recording()
+        url = urlparse(action['url'])
+        self.assertEqual((url.scheme, url.netloc, url.path),
+                         ('https', 'bbb.example.com', '/odoo-recording/%s' % REAL_RID))
+        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        expires = int(query['expires'])
+        self.assertTrue(before + 3 * 3600 <= expires <= int(time.time()) + 3 * 3600)
+        self.assertEqual(query['md5'], nginx_secure_link_md5(expires, REAL_RID, LINK_SECRET))
+        log = self.env['virtual.classroom.join.log'].search([('occurrence_id', '=', occ.id)])
+        self.assertEqual(log.action, 'watch')
+        self.assertEqual(log.role, 'staff')
+        self.assertEqual(log.user_id, self.viewer)
+        self.assertEqual(log.recording_id.record_id, REAL_RID)
+        self.assertEqual(log.provider, 'bbb')
+
+    def test_watch_without_secret_uses_plain_link(self):
+        occ = self._lesson('L1')
+        self._resolve(occ, FakeBBB([_recording_xml(REAL_RID, 'room-1', occ.id)]))
+        with patch(BBB_GET, side_effect=FakeBBB()):
+            action = self.S(occ).with_user(self.viewer).action_watch_recording()
+        self.assertEqual(action['url'], PLAYBACK % REAL_RID)
+
+    def test_signed_link_refuses_unexpected_record_id(self):
+        self.env['ir.config_parameter'].sudo().set_param(
+            'tuition_management.bbb_recording_link_secret', LINK_SECRET)
+        provider = self.service._provider('bbb')
+        for bad in ('rec-1', '../etc/passwd', REAL_RID + '/x', REAL_RID.upper()):
+            with self.assertRaises(UserError):
+                provider.signed_playback_url(bad, PLAYBACK % bad)
+
     # ── Virtual Classroom › Virtual Meetings (one row per class) ─────────
 
     def test_every_started_class_is_listed(self):
@@ -665,6 +721,18 @@ class TestBBBRecording(RecordingFixtures, TransactionCase):
         self.assertEqual(dialog['res_id'], self.S(recent).id)
         with self.assertRaises(AccessError):
             self.S(recent).with_user(self.staff).action_edit_viewers()
+
+    def test_class_pages_show_only_the_latest_start(self):
+        """The room can be first opened days before the lesson: list and form
+        show only the latest start, as "Started At"."""
+        from lxml import etree
+        Session = self.env['virtual.classroom.session']
+        for xmlid, kind in (('view_virtual_classroom_session_form', 'form'),
+                            ('view_virtual_classroom_session_list', 'list')):
+            views = Session.get_views([(self.env.ref('tuition_management.%s' % xmlid).id, kind)])
+            arch = etree.fromstring(views['views'][kind]['arch'])
+            self.assertFalse(arch.xpath('//field[@name="started_at"]'), xmlid)
+            self.assertEqual(arch.xpath('//field[@name="last_started_at"]/@string'), ['Started At'], xmlid)
 
     def test_class_page_is_simple(self):
         from lxml import etree
@@ -893,6 +961,18 @@ class TestBBBRecordingPortal(RecordingFixtures, HttpCase):
         watch = self._get('/my/tutor/recordings/%s/watch' % self.S(self.occ).id, fake)
         self.assertIn(watch.status_code, (302, 303))
         self.assertEqual(watch.headers['Location'], PLAYBACK % 'rec-1')
+
+    def test_portal_watch_signed_link_logged_as_tutor(self):
+        self.env['ir.config_parameter'].sudo().set_param(
+            'tuition_management.bbb_recording_link_secret', LINK_SECRET)
+        self.authenticate('rec_tutor', 'rec_tutor')
+        fake = FakeBBB([_recording_xml(REAL_RID, 'room-1', self.occ.id)])
+        watch = self._get('/my/tutor/recordings/%s/watch' % self.S(self.occ).id, fake)
+        self.assertIn(watch.status_code, (302, 303))
+        self.assertTrue(watch.headers['Location'].startswith(
+            'https://bbb.example.com/odoo-recording/%s?md5=' % REAL_RID))
+        log = self.env['virtual.classroom.join.log'].search([('occurrence_id', '=', self.occ.id)])
+        self.assertEqual((log.action, log.role, log.tutor_id), ('watch', 'tutor', self.tutor))
 
     def test_not_available_redirects_with_message(self):
         self.authenticate('rec_tutor', 'rec_tutor')

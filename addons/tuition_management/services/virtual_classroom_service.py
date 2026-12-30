@@ -452,17 +452,23 @@ class VirtualClassroomService(models.AbstractModel):
             session.write({'meeting_id': meeting.id, 'provider': meeting.provider})
         return session
 
-    def _log_join(self, occurrence, meeting, role, tutor=None, student=None, bbb_user_id=None):
-        """Join log: who opened the class from Odoo, and when (separate from
-        the lesson's own attendance). Never blocks anyone from joining."""
+    def _log_join(self, occurrence, meeting, role, tutor=None, student=None, bbb_user_id=None,
+                  action='join', recording=None, session=None):
+        """Join log: who opened the class (or its recording) from Odoo, and
+        when (separate from the lesson's own attendance). Never blocks anyone
+        from joining or watching."""
         try:
             person = (tutor and tutor.name) or (student and student.name) or self.env.user.name
             with self.env.cr.savepoint():
-                session = self._session(occurrence, meeting or None)
+                session = session or self._session(occurrence, meeting or None)
                 self.env['virtual.classroom.join.log'].sudo().create({
+                    'action': action,
+                    'recording_id': recording.id if recording else False,
                     'session_id': session.id,
                     'meeting_id': meeting.id if meeting else False,
-                    'provider': meeting.provider if meeting else self._selected_provider(occurrence),
+                    'provider': (meeting.provider if meeting
+                                 else 'bbb' if action == 'watch'
+                                 else self._selected_provider(occurrence)),
                     'role': role,
                     'user_id': self.env.user.id,
                     'tutor_id': tutor.id if tutor else False,
@@ -472,6 +478,18 @@ class VirtualClassroomService(models.AbstractModel):
                 })
         except Exception:
             _logger.exception('Could not log class join for lesson %s', occurrence.id)
+
+    def recording_watch_url(self, recording, role, tutor=None):
+        """The link that opens ``recording`` (already resolved and permitted
+        by the caller): signed for the BBB server when a recording link secret
+        is set, else BBB's plain playback link. Logged in the class's Join Log
+        as "Watched recording"."""
+        recording.ensure_one()
+        url = self._provider('bbb').signed_playback_url(recording.record_id, recording.playback_url)
+        session = recording.session_id
+        self._log_join(session.occurrence_id, False, role, tutor=tutor, action='watch',
+                       recording=recording, session=session)
+        return url
 
     def _is_local_url(self, url):
         if not url:

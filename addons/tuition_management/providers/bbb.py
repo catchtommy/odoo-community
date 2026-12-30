@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
+import base64
 import hashlib
 import logging
+import re
 import time
 from datetime import datetime, timezone
 
@@ -24,6 +26,23 @@ BBB_EXTRA_MINUTES = 60
 # metadata names, so these are kept lowercase.
 META_OCCURRENCE = 'tuition_occurrence_id'
 META_COURSE = 'tuition_course_id'
+
+
+# How long a signed recording link (and the viewing cookie the BBB server
+# sets from it) works. A leaked link can be used by anyone until then.
+RECORDING_LINK_HOURS = 3
+
+# BBB record IDs: <40-hex meeting hash>-<13-digit ms timestamp>. Matches the
+# pattern the BBB server's nginx (odoo-recordings.nginx) accepts.
+RECORD_ID_RE = re.compile(r'^[0-9a-f]{40}-[0-9]{13}$')
+
+
+def nginx_secure_link_md5(expires, record_id, secret):
+    """The signature nginx's secure_link module checks with
+    `secure_link_md5 "$secure_link_expires$rec_id SECRET"`: base64url of the
+    binary MD5, without '=' padding."""
+    digest = hashlib.md5(('%s%s %s' % (expires, record_id, secret)).encode('utf-8')).digest()
+    return base64.urlsafe_b64encode(digest).decode('ascii').rstrip('=')
 
 
 def normalize_server_url(url):
@@ -305,6 +324,25 @@ class BBBProvider(VirtualClassroomProvider):
         })
         return [rec for rec in recordings
                 if rec['meeting_id'] in meeting_ids and rec['published'] and rec['playback_url']]
+
+    def signed_playback_url(self, record_id, playback_url, now=None):
+        """The link to open a recording. With a recording link secret set
+        (Settings, shared with the BBB server's nginx), a signed link to
+        /odoo-recording/<record_id> that works for RECORDING_LINK_HOURS: the
+        BBB server checks it, sets a viewing cookie for that one recording and
+        opens the player — no BBB / Greenlight login. Without the secret,
+        BBB's plain playback link (as before)."""
+        secret = (self._param('bbb_recording_link_secret') or '').strip()
+        if not secret:
+            return playback_url
+        server_url = normalize_server_url(self._param('bbb_server_url'))
+        if not server_url or not RECORD_ID_RE.match(record_id or ''):
+            raise UserError('This recording cannot be opened: unexpected BigBlueButton recording ID.')
+        expires = int(now if now is not None else time.time()) + RECORDING_LINK_HOURS * 3600
+        return '%s/odoo-recording/%s?%s' % (server_url, record_id, urlencode({
+            'md5': nginx_secure_link_md5(expires, record_id, secret),
+            'expires': expires,
+        }))
 
     def get_recording(self, record_id):
         """The recording under record_id, or None if BBB doesn't have it (any
