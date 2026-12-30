@@ -2,10 +2,10 @@
 import base64
 from datetime import timedelta
 
-from odoo import fields
+from odoo import fields, http
 
 from odoo.exceptions import ValidationError
-from odoo.tests.common import TransactionCase, new_test_user, tagged
+from odoo.tests.common import HttpCase, TransactionCase, new_test_user, tagged
 
 from odoo.addons.tuition_management.models.study_material import STUDY_MATERIAL_MAX_SIZE
 
@@ -227,3 +227,74 @@ class TestStudyMaterial(TransactionCase):
         raw = b'plain text notes ' * 1000
         material = self._material(raw, 'notes.txt')
         self.assertEqual(base64.b64decode(material.with_context(bin_size=False).file), raw)
+
+
+@tagged('post_install', '-at_install')
+class TestStudyMaterialPortalPages(HttpCase):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        category = cls.env['subject.category'].create({'name': 'SMP Category'})
+        subject = cls.env['subject.master'].create({'name': 'SMP Maths', 'category_id': category.id})
+        grade = cls.env['grade.master'].create({'name': 'SMP Grade 8'})
+        cls.parent, cls.other_parent = cls.env['parent.profile'].create([
+            {'name': 'SMP Parent', 'email': 'smp.parent@example.com'},
+            {'name': 'SMP Other Parent', 'email': 'smp.parent2@example.com'},
+        ])
+        cls.child_a, cls.child_b, cls.stranger = cls.env['student.profile'].create([
+            {'name': name, 'grade_id': grade.id, 'parent_id': parent.id, 'email': email}
+            for name, parent, email in (
+                ('SMP Child A', cls.parent, 'smp.a@example.com'),
+                ('SMP Child B', cls.parent, 'smp.b@example.com'),
+                ('SMP Stranger', cls.other_parent, 'smp.c@example.com'),
+            )])
+        cls.course = cls.env['course.master'].create({'name': 'SMP Course', 'subject_id': subject.id})
+        # Both children and a stranger share one course.
+        cls.enr_a, cls.enr_b, cls.enr_stranger = [
+            cls.env['course.enrollment'].create({'course_id': cls.course.id, 'student_id': student.id})
+            for student in (cls.child_a, cls.child_b, cls.stranger)]
+        for login, partner in (('smp_student', cls.child_a.partner_id), ('smp_parent', cls.parent.partner_id)):
+            new_test_user(cls.env, login=login, groups='base.group_portal', partner_id=partner.id)
+
+    def _upload(self, enrollment, title):
+        return self.url_open('/my/study-materials/upload', data={
+            'csrf_token': http.Request.csrf_token(self), 'enrollment_id': enrollment.id,
+            'name': title, 'material_type': 'notes', 'redirect': '/my/study-materials',
+        }, files={'file': ('notes.txt', b'some notes', 'text/plain')})
+
+    def _materials(self, title):
+        return self.env['course.study.material'].search([('name', '=', title)])
+
+    def test_course_page_has_no_section(self):
+        for login in ('smp_student', 'smp_parent'):
+            self.authenticate(login, login)
+            page = self.url_open('/my/courses/%s' % self.enr_a.id).text
+            self.assertIn('SMP Course', page)
+            self.assertNotIn('id="study-materials"', page)
+            self.assertEqual(page.count('href="/my/study-materials"'), 1)  # the menu
+
+    def test_parent_uploads_per_child_and_course(self):
+        self.authenticate('smp_parent', 'smp_parent')
+        page = self._upload(self.enr_b, 'SMP Notes B').text
+        material = self._materials('SMP Notes B')
+        self.assertEqual(material.student_id, self.child_b)
+        self.assertEqual(material.course_id, self.course)
+        self.assertEqual(material.uploaded_by_role, 'parent')
+        self.assertIn('SMP Child A', page)
+        self.assertIn('SMP Child B', page)
+        self.assertNotIn('SMP Stranger', page)
+        # Listed once, under child B only, although both take the same course.
+        self.assertEqual(page.count('/my/study-materials/%s/edit' % material.id), 1)
+
+    def test_parent_cannot_upload_for_other_family(self):
+        self.authenticate('smp_parent', 'smp_parent')
+        self._upload(self.enr_stranger, 'SMP Intruder')
+        self.assertFalse(self._materials('SMP Intruder'))
+
+    def test_student_sees_only_own_courses(self):
+        self.authenticate('smp_student', 'smp_student')
+        page = self._upload(self.enr_a, 'SMP Notes A').text
+        self.assertEqual(self._materials('SMP Notes A').uploaded_by_role, 'student')
+        self.assertIn('SMP Notes A', page)
+        self.assertNotIn('SMP Child B', page)

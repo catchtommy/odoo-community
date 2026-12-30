@@ -88,19 +88,21 @@ class StudyMaterialPortal(http.Controller, PortalMixin):
         }
 
     # ──────────────────────────────────────────────
-    # STUDENT OVERVIEW (all courses)
+    # OVERVIEW (student: own courses; parent: all children's courses)
     # ──────────────────────────────────────────────
 
     @http.route(['/my/study-materials'], type='http', auth='user', website=True)
     def portal_study_materials(self, **kw):
         student = self._get_student()
-        if not student:
+        parent = self._get_parent()
+        if not student and not parent:
             return request.redirect('/my')
+        students = student | parent.student_ids
         enrollments = request.env['course.enrollment'].sudo().search([
-            ('student_id', '=', student.id), ('status', '=', 'active'),
-        ])
+            ('student_id', 'in', students.ids), ('status', '=', 'active'),
+        ]).sorted(lambda e: (e.student_id.name or '', e.course_id.name or ''))
         materials = request.env['course.study.material'].sudo().search([
-            ('student_id', '=', student.id),
+            ('student_id', 'in', students.ids),
             ('course_id', 'in', enrollments.mapped('course_id').ids),
         ])
         user_tz = self._get_user_tz()
@@ -113,7 +115,8 @@ class StudyMaterialPortal(http.Controller, PortalMixin):
             groups.append({
                 'enrollment': enr,
                 'course': enr.course_id,
-                'materials': materials.filtered(lambda m, c=enr.course_id: m.course_id == c),
+                'materials': materials.filtered(
+                    lambda m, e=enr: m.course_id == e.course_id and m.student_id == e.student_id),
             })
         try:
             selected_enrollment_id = int(kw.get('enrollment_id') or 0)
@@ -121,8 +124,9 @@ class StudyMaterialPortal(http.Controller, PortalMixin):
             selected_enrollment_id = 0
         return request.render('tuition_management.portal_study_materials', {
             'user': request.env.user,
-            'is_student': True, 'is_tutor': False, 'is_parent': False,
-            'student': student,
+            **self._get_role_flags(student=student, parent=parent),
+            # A parent sees which child each course belongs to.
+            'show_student': bool(parent),
             'enrollments': enrollments,
             'groups': groups,
             'material_count': len(materials),
@@ -138,11 +142,9 @@ class StudyMaterialPortal(http.Controller, PortalMixin):
     # UPLOAD
     # ──────────────────────────────────────────────
 
-    @http.route(['/my/study-materials/upload',
-                 '/my/courses/<int:enrollment_id>/materials/upload'],
-                type='http', auth='user', website=True, methods=['POST'], csrf=True)
+    @http.route(['/my/study-materials/upload'], type='http', auth='user',
+                website=True, methods=['POST'], csrf=True)
     def portal_study_material_upload(self, enrollment_id=None, **kw):
-        enrollment_id = enrollment_id or kw.get('enrollment_id')
         back = self._safe_redirect_url(kw.get('redirect'))
         enrollment, role = self._resolve_enrollment(enrollment_id)
         if not enrollment:
@@ -178,7 +180,7 @@ class StudyMaterialPortal(http.Controller, PortalMixin):
         material = self._get_material(material_id, 'manage')
         if not material:
             return request.redirect('/my')
-        back = self._safe_redirect_url(kw.get('redirect'), default=self._default_back_url(material))
+        back = self._safe_redirect_url(kw.get('redirect'))
         return request.render('tuition_management.portal_study_material_edit', {
             'user': request.env.user,
             **self._get_role_flags(),
@@ -197,7 +199,7 @@ class StudyMaterialPortal(http.Controller, PortalMixin):
         material = self._get_material(material_id, 'manage')
         if not material:
             return request.redirect('/my')
-        back = self._safe_redirect_url(kw.get('redirect'), default=self._default_back_url(material))
+        back = self._safe_redirect_url(kw.get('redirect'))
         edit_url = '/my/study-materials/%d/edit' % material.id
         vals = self._clean_vals(kw)
         if not vals['name']:
@@ -218,18 +220,10 @@ class StudyMaterialPortal(http.Controller, PortalMixin):
         material = self._get_material(material_id, 'manage')
         if not material:
             return request.redirect('/my')
-        back = self._safe_redirect_url(kw.get('redirect'), default=self._default_back_url(material))
+        back = self._safe_redirect_url(kw.get('redirect'))
         name = material.name
         material.unlink()
         return self._redirect_with_msg(back, '"%s" deleted.' % name)
-
-    def _default_back_url(self, material):
-        """Course page of the material for the current student/parent."""
-        enrollment = request.env['course.enrollment'].sudo().search([
-            ('course_id', '=', material.course_id.id),
-            ('student_id', '=', material.student_id.id),
-        ], limit=1)
-        return '/my/courses/%d' % enrollment.id if enrollment else '/my/study-materials'
 
     # ──────────────────────────────────────────────
     # DOWNLOAD / VIEW

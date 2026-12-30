@@ -135,6 +135,11 @@
                                    t-attf-class="tm-nav-item #{_page == 'parent_progress' and 'active' or ''}">
                                     Progress
                                 </a>
+                                <!-- A parent who is also a student already has this link above. -->
+                                <a t-if="not is_student" href="/my/study-materials"
+                                   t-attf-class="tm-nav-item #{_page == 'study_materials' and 'active' or ''}">
+                                    Study Materials
+                                </a>
                                 <a href="/my/tuition/invoices"
                                    t-attf-class="tm-nav-item #{_page == 'tuition_invoices' and 'active' or ''}">
                                     Invoices

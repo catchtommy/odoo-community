@@ -182,11 +182,6 @@ class StudentPortal(http.Controller, PortalMixin):
             ('student_id', '=', enrollment.student_id.id),
         ], order='report_date desc')
 
-        study_materials = request.env['course.study.material'].sudo().search([
-            ('course_id', '=', course.id),
-            ('student_id', '=', enrollment.student_id.id),
-        ])
-
         # Lesson for the Join button on course detail: the running class
         # while there is one (also once attendance is saved, until its rejoin
         # time is over), otherwise the next one — same order as the home page.
@@ -226,10 +221,6 @@ class StudentPortal(http.Controller, PortalMixin):
             'next_session': next_session,
             'course_meeting_live': course_meeting_live,
             'join_locked': request.env['virtual.classroom.service'].student_join_locked(next_session),
-            'study_materials': study_materials,
-            'can_upload_material': enrollment.status == 'active',
-            'material_types': request.env['course.study.material']._fields['material_type'].selection,
-            'lesson_choices': request.env['course.study.material']._lesson_choices(course, self._get_user_tz()),
         })
 
     @http.route(['/my/courses/<int:course_id>/lessons'], type='http', auth='user', website=True)

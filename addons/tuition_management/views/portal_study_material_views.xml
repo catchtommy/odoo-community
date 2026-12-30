@@ -105,8 +105,9 @@
 
 <!--
     Upload form.
-    Expects: upload_action, back_url, material_types;
-    optional: course_enrollments (shows a course dropdown), selected_enrollment_id
+    Expects: upload_action, back_url, material_types, course_enrollments,
+    lesson_choices_by_enrollment;
+    optional: selected_enrollment_id, show_student (child's name before the course)
 -->
 <template id="study_material_upload_form" name="Study Material: Upload Form">
     <form t-att-action="upload_action" method="POST" enctype="multipart/form-data" data-tm-compress-upload="1"
@@ -123,7 +124,7 @@
                         <t t-if="len(course_enrollments) != 1"><option value="">— Select course —</option></t>
                         <t t-foreach="course_enrollments" t-as="enr">
                             <option t-att-value="enr.id" t-att-selected="enr.id == selected_enrollment_id">
-                                <t t-esc="enr.course_id.name"/>
+                                <t t-if="show_student"><t t-esc="enr.student_id.name"/> — </t><t t-esc="enr.course_id.name"/>
                             </option>
                         </t>
                     </select>
@@ -158,11 +159,6 @@
                             </optgroup>
                         </t>
                     </t>
-                    <t t-else="">
-                        <t t-foreach="lesson_choices or []" t-as="lc">
-                            <option t-att-value="lc[0]"><t t-esc="lc[1]"/></option>
-                        </t>
-                    </t>
                 </select>
                 <div style="font-size:11px;color:var(--tm-text-light);margin-top:2px;">
                     Pick a lesson if this file is for a specific class, so the tutor knows which one to use.
@@ -189,16 +185,22 @@
 </template>
 
 <!-- ═══════════════════════════════════════════════ -->
-<!-- STUDENT: STUDY MATERIALS OVERVIEW (all courses)  -->
+<!-- STUDENT / PARENT: STUDY MATERIALS OVERVIEW       -->
 <!-- ═══════════════════════════════════════════════ -->
-<template id="portal_study_materials" name="Student: Study Materials">
+<template id="portal_study_materials" name="Student / Parent: Study Materials">
     <t t-call="tuition_management.portal_sidebar_layout">
         <t t-set="page_name">study_materials</t>
 
         <h5 style="margin:0 0 6px;font-weight:700;"><i class="fa fa-folder-open"/> Study Materials</h5>
         <p style="font-size:13px;color:var(--tm-text-light);margin:0 0 16px;">
-            Share your textbooks, workbooks and notes with your tutor. Only you, your parent,
-            the tutors and the coordinator of the course can see them.
+            <t t-if="is_student">
+                Share your textbooks, workbooks and notes with your tutor. Only you, your parent,
+                the tutors and the coordinator of the course can see them.
+            </t>
+            <t t-else="">
+                Share your child's textbooks, workbooks and notes with the tutor. Only you, your child,
+                the tutors and the coordinator of the course can see them.
+            </t>
         </p>
 
         <t t-call="tuition_management.study_material_flash"/>
@@ -207,7 +209,8 @@
             <div class="tm-card">
                 <div class="tm-empty">
                     <i class="fa fa-book"/>
-                    <p>You are not enrolled in any active courses yet.</p>
+                    <p t-if="is_student">You are not enrolled in any active courses yet.</p>
+                    <p t-else="">Your children are not enrolled in any active courses yet.</p>
                 </div>
             </div>
         </t>
@@ -225,6 +228,7 @@
                     <div class="tm-card-header">
                         <div class="tm-card-title">
                             <i class="fa fa-book"/> <t t-esc="grp['course'].name"/>
+                            <span t-if="show_student" style="font-weight:400;color:var(--tm-text-light);">· <t t-esc="grp['enrollment'].student_id.name"/></span>
                             <span class="tm-badge tm-badge-blue" style="font-size:11px;margin-left:8px;"><t t-esc="len(grp['materials'])"/></span>
                         </div>
                         <a t-attf-href="/my/courses/#{grp['enrollment'].id}" class="tm-card-action">View Course</a>
@@ -232,6 +236,7 @@
                     <t t-call="tuition_management.study_material_table">
                         <t t-set="materials" t-value="grp['materials']"/>
                         <t t-set="can_manage" t-value="True"/>
+                        <t t-set="show_student" t-value="False"/>
                         <t t-set="back_url" t-value="'/my/study-materials'"/>
                     </t>
                 </div>
@@ -311,36 +316,6 @@
             </div>
         </div>
     </t>
-</template>
-
-<!-- ═══════════════════════════════════════════════ -->
-<!-- STUDENT / PARENT course page: Study Materials    -->
-<!-- ═══════════════════════════════════════════════ -->
-<template id="portal_course_detail_study_materials" inherit_id="tuition_management.portal_course_detail"
-          name="Course Detail: Study Materials">
-    <xpath expr="//div[hasclass('tm-grid-2')]" position="before">
-        <t t-set="_sm_back" t-value="'/my/courses/%s' % enrollment.id"/>
-        <t t-call="tuition_management.study_material_flash"/>
-        <div class="tm-card" id="study-materials" style="margin-bottom:20px;">
-            <div class="tm-card-header">
-                <div class="tm-card-title">
-                    <i class="fa fa-folder-open"/> Study Materials
-                    <span class="tm-badge tm-badge-blue" style="font-size:11px;margin-left:8px;"><t t-esc="len(study_materials)"/></span>
-                </div>
-            </div>
-            <t t-call="tuition_management.study_material_table">
-                <t t-set="materials" t-value="study_materials"/>
-                <t t-set="can_manage" t-value="True"/>
-                <t t-set="back_url" t-value="_sm_back"/>
-            </t>
-            <t t-if="can_upload_material">
-                <t t-call="tuition_management.study_material_upload_form">
-                    <t t-set="upload_action" t-value="'/my/courses/%s/materials/upload' % enrollment.id"/>
-                    <t t-set="back_url" t-value="_sm_back"/>
-                </t>
-            </t>
-        </div>
-    </xpath>
 </template>
 
 <!-- ═══════════════════════════════════════════════ -->
