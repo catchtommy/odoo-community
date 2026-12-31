@@ -60,7 +60,7 @@
                             <div style="color:var(--tm-text-light);"><t t-esc="m.file_size_label()"/></div>
                         </td>
                         <td style="font-size:12px;white-space:nowrap;">
-                            <div><t t-esc="m.create_date and m.create_date.strftime('%d %b %Y') or '—'"/></div>
+                            <div><t t-esc="fmt_dt(m.create_date)"/></div>
                             <div style="color:var(--tm-text-light);">
                                 <t t-esc="m.uploaded_by_id.name or ''"/>
                                 <t t-if="m.uploaded_by_role">(<t t-esc="m.uploaded_by_role.capitalize()"/>)</t>

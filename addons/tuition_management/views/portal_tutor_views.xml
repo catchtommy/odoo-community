@@ -331,7 +331,7 @@
                                 <td class="fw-bold"><t t-esc="asgn.name"/></td>
                                 <td><t t-esc="asgn.course_id.name"/></td>
                                 <td><span class="tm-badge tm-badge-grey"><t t-esc="asgn.assignment_type or '—'"/></span></td>
-                                <td style="white-space:nowrap;"><t t-esc="asgn.create_date.strftime('%d %b %Y') if asgn.create_date else '—'"/></td>
+                                <td style="white-space:nowrap;"><t t-esc="fmt_dt(asgn.create_date)"/></td>
                                 <td style="white-space:nowrap;"><t t-esc="asgn.due_date.strftime('%d %b %Y') if asgn.due_date else '—'"/></td>
                                 <td><span t-attf-class="tm-badge #{asgn.status == 'completed' and 'tm-badge-green' or asgn.status == 'assigned' and 'tm-badge-blue' or asgn.status == 'pending_review' and 'tm-badge-orange' or 'tm-badge-grey'}">
                                     <t t-if="asgn.status == 'pending_review'">Pending for tutor review</t>
@@ -1024,7 +1024,7 @@
                                 <tr>
                                     <td class="fw-bold"><t t-esc="asgn.name"/></td>
                                     <td><span class="tm-badge tm-badge-grey"><t t-esc="asgn.assignment_type or '—'"/></span></td>
-                                    <td style="white-space:nowrap;"><t t-esc="asgn.create_date.strftime('%d %b %Y') if asgn.create_date else '—'"/></td>
+                                    <td style="white-space:nowrap;"><t t-esc="fmt_dt(asgn.create_date)"/></td>
                                     <td style="white-space:nowrap;"><t t-esc="asgn.due_date.strftime('%d %b %Y') if asgn.due_date else '—'"/></td>
                                     <td><span class="tm-badge tm-badge-blue"><t t-esc="len(asgn.submission_ids)"/></span></td>
                                     <td><a t-attf-href="/my/tutor/assignment/#{asgn.id}" class="tm-btn tm-btn-outline tm-btn-sm"><i class="fa fa-eye"/> Review</a></td>
@@ -1152,7 +1152,8 @@
             <a t-attf-href="/my/tutor/courses/#{course.id}" class="tm-btn tm-btn-outline tm-btn-sm tm-back-link"><i class="fa fa-arrow-left"/> Back</a>
             <div>
                 <h5 style="margin:0 0 4px;"><i class="fa fa-check-square-o"/> Mark Attendance</h5>
-                <p style="margin:0;font-size:12px;color:var(--tm-text-light);"><t t-esc="occurrence.name"/> · <t t-esc="occurrence_dt_str"/></p>
+                <p style="margin:0;font-size:12px;color:var(--tm-text-light);"><!-- Not the lesson's name: it holds the date in the schedule's timezone. -->
+                    <t t-esc="occurrence.name if occurrence.is_demo or not occurrence.course_id else occurrence.course_id.name"/> · <t t-esc="occurrence_dt_str"/></p>
             </div>
         </div>
 
@@ -1339,8 +1340,7 @@
                                         <td class="fw-semibold" style="font-size:13px;"><t t-out="asgn.name"/></td>
                                         <td><span class="tm-badge tm-badge-grey" style="text-transform:capitalize;"><t t-out="asgn.assignment_type or '—'"/></span></td>
                                         <td style="font-size:12px; white-space:nowrap;">
-                                            <t t-if="asgn.create_date" t-out="asgn.create_date" t-options='{"widget":"date"}'/>
-                                            <t t-else="">—</t>
+                                            <t t-out="fmt_dt(asgn.create_date)"/>
                                         </td>
                                         <td style="font-size:12px; white-space:nowrap;">
                                             <t t-if="asgn.due_date" t-out="asgn.due_date" t-options='{"widget":"date"}'/>
@@ -1799,8 +1799,7 @@
                                             </div>
                                             <div>
                                                 <div style="font-size:13px; font-weight:600; color:#1a1a2e;" t-out="sub.student_id.name"/>
-                                                <div style="font-size:11px; color:#aaa;" t-out="sub.submission_date"
-                                                     t-options='{"widget":"datetime","format":"dd MMM yyyy, hh:mm a"}'/>
+                                                <div style="font-size:11px; color:#aaa;" t-out="fmt_dt(sub.submission_date, '%d %b %Y, %I:%M %p %Z')"/>
                                             </div>
                                         </div>
                                         <!-- Status badge -->

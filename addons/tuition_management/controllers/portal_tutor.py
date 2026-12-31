@@ -129,6 +129,7 @@ class TutorPortal(http.Controller, PortalMixin):
         }
 
         return request.render('tuition_management.portal_tutor_course_detail', {
+            'fmt_dt': self._dt_formatter(),
             'user': request.env.user,
             'is_tutor': True, 'is_student': False, 'is_parent': False,
             'tutor': tutor,
@@ -563,6 +564,7 @@ class TutorPortal(http.Controller, PortalMixin):
         else:
             assignments = all_assignments
         return request.render('tuition_management.portal_tutor_assignments', {
+            'fmt_dt': self._dt_formatter(),
             'user': request.env.user,
             'is_tutor': True, 'is_student': False, 'is_parent': False,
             'tutor': tutor,
@@ -615,7 +617,7 @@ class TutorPortal(http.Controller, PortalMixin):
             'due_date': kw.get('due_date') or False,
             'description': kw.get('description', ''),
             'status': 'draft' if is_draft else 'assigned',
-            'assigned_date': fields.Date.today(),
+            'assigned_date': self._tz_today(),
         }
         assignment = request.env['course.assignment'].sudo().create(vals)
 
@@ -654,6 +656,7 @@ class TutorPortal(http.Controller, PortalMixin):
         )
 
         return request.render('tuition_management.portal_tutor_assignment_detail', {
+            'fmt_dt': self._dt_formatter(),
             'user': request.env.user,
             'is_tutor': True, 'is_student': False, 'is_parent': False,
             'tutor': tutor,
@@ -859,6 +862,7 @@ class TutorPortal(http.Controller, PortalMixin):
             domain.append(('submission_ids.student_id.name', 'ilike', filter_student))
         assignments = request.env['course.assignment'].sudo().search(domain, order='create_date desc')
         return request.render('tuition_management.portal_tutor_all_assignments', {
+            'fmt_dt': self._dt_formatter(),
             'user': request.env.user,
             'is_tutor': True, 'is_student': False, 'is_parent': False,
             'tutor': tutor,
@@ -940,7 +944,7 @@ class TutorPortal(http.Controller, PortalMixin):
             'name': kw.get('name', 'Progress Report'),
             'course_id': course.id,
             'student_id': int(kw.get('student_id', 0)),
-            'report_date': kw.get('report_date') or fields.Date.today(),
+            'report_date': kw.get('report_date') or self._tz_today(),
             'overall_rating': kw.get('overall_rating', '') or False,
             'score': float(kw.get('score', 0) or 0),
             'max_score': float(kw.get('max_score', 100) or 100),
@@ -993,7 +997,7 @@ class TutorPortal(http.Controller, PortalMixin):
         vals = {
             'name': kw.get('name', report.name),
             'student_id': int(kw.get('student_id', report.student_id.id)),
-            'report_date': kw.get('report_date') or fields.Date.today(),
+            'report_date': kw.get('report_date') or self._tz_today(),
             'overall_rating': kw.get('overall_rating', '') or False,
             'score': float(kw.get('score', 0) or 0),
             'max_score': float(kw.get('max_score', 100) or 100),
@@ -1066,7 +1070,7 @@ class TutorPortal(http.Controller, PortalMixin):
         rows = []
         for summary in summaries:
             run = summary.payment_run_id
-            paid_date = run.paid_date.date() if run.paid_date else False
+            paid_date = self._to_user_tz(run.paid_date).date() if run.paid_date else False
             invoice_date = paid_date or run.payment_period_to or run.payment_period_from
             rows.append(SimpleNamespace(
                 id=summary.id,

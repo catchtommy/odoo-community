@@ -394,7 +394,7 @@
                                 <td class="fw-bold"><t t-esc="a.name"/></td>
                                 <td><t t-esc="a.course_id.name"/></td>
                                 <td><span class="tm-badge tm-badge-grey"><t t-esc="a.assignment_type or '—'"/></span></td>
-                                <td style="white-space:nowrap;"><t t-esc="a.create_date.strftime('%d %b %Y') if a.create_date else '—'"/></td>
+                                <td style="white-space:nowrap;"><t t-esc="fmt_dt(a.create_date)"/></td>
                                 <td style="white-space:nowrap;">
                                     <t t-if="a.due_date">
                                         <span t-attf-class="tm-badge #{a.due_date &lt; (today or a.due_date) and 'tm-badge-red' or 'tm-badge-orange'}">
@@ -583,7 +583,7 @@
                         <div>
                             <div style="font-size:11px;font-weight:600;color:var(--tm-text-light);margin-bottom:2px;">Submitted On</div>
                             <div style="font-size:13px;color:var(--tm-text);">
-                                <t t-if="submission.submission_date" t-esc="submission.submission_date" t-options='{"widget": "datetime", "format": "dd MMM yyyy hh:mm a"}'/>
+                                <t t-if="submission.submission_date" t-esc="fmt_dt(submission.submission_date, '%d %b %Y %I:%M %p %Z')"/>
                                 <t t-else="">—</t>
                             </div>
                         </div>

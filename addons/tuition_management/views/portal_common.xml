@@ -51,7 +51,7 @@
                 <div class="tm-card-body" style="display:flex;align-items:center;gap:24px;flex-wrap:wrap;">
                     <div>
                         <div style="font-size:12px;color:var(--tm-text-light);">Next Session</div>
-                        <div style="font-weight:700;"><t t-esc="next_session.start_datetime and next_session.start_datetime.strftime('%a %d %b %Y, %H:%M UTC') or '—'"/></div>
+                        <div style="font-weight:700;"><t t-esc="fmt_dt(next_session.start_datetime, '%a %d %b %Y, %H:%M %Z')"/></div>
                     </div>
                     <div>
                         <div style="font-size:12px;color:var(--tm-text-light);">Platform</div>
@@ -133,7 +133,7 @@
                         <tbody>
                             <t t-foreach="occurrences" t-as="occ">
                                 <tr>
-                                    <td style="white-space:nowrap;"><t t-esc="occ.start_datetime and occ.start_datetime.strftime('%a %d %b, %H:%M') or '—'"/></td>
+                                    <td style="white-space:nowrap;"><t t-esc="fmt_dt(occ.start_datetime, '%a %d %b, %H:%M %Z')"/></td>
                                     <td>
                                         <t t-if="not (is_student and occ.lesson_status == 'under_review')">
                                             <span t-attf-class="tm-badge #{occ.lesson_status == 'completed' and 'tm-badge-green' or occ.lesson_status == 'cancelled' and 'tm-badge-red' or 'tm-badge-blue'}"><t t-esc="occ.lesson_status.capitalize()"/></span>

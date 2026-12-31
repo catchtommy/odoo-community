@@ -123,6 +123,7 @@ class StudyMaterialPortal(http.Controller, PortalMixin):
         except (TypeError, ValueError):
             selected_enrollment_id = 0
         return request.render('tuition_management.portal_study_materials', {
+            'fmt_dt': self._dt_formatter(),
             'user': request.env.user,
             **self._get_role_flags(student=student, parent=parent),
             # A parent sees which child each course belongs to.

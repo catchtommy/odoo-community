@@ -249,7 +249,7 @@
                     <tbody>
                         <t t-foreach="attendance_records" t-as="att">
                             <tr>
-                                <td><t t-esc="att.class_schedule_occurrence_id.start_datetime and att.class_schedule_occurrence_id.start_datetime.strftime('%d %b %Y') or '—'"/></td>
+                                <td><t t-esc="fmt_dt(att.class_schedule_occurrence_id.start_datetime)"/></td>
                                 <td><t t-esc="att.class_schedule_occurrence_id.course_id.name or '—'"/></td>
                                 <td><span t-attf-class="tm-badge #{att.status == 'present' and 'tm-badge-green' or att.status == 'absent' and 'tm-badge-red' or 'tm-badge-orange'}"><t t-esc="att.status.capitalize()"/></span></td>
                             </tr>

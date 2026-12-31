@@ -76,6 +76,7 @@ class ParentPortal(http.Controller, PortalMixin):
         present = len(attendance_records.filtered(lambda a: a.status == 'present'))
         attendance_rate = ('%d%%' % round(present * 100 / total)) if total else '—'
         return request.render('tuition_management.portal_parent_child_detail', {
+            'fmt_dt': self._dt_formatter(),
             'user': request.env.user,
             'is_parent': True, 'is_student': False, 'is_tutor': False,
             'child': child,

@@ -204,6 +204,7 @@ class StudentPortal(http.Controller, PortalMixin):
             course_meeting_live = bool(live_meeting)
 
         return request.render('tuition_management.portal_course_detail', {
+            'fmt_dt': self._dt_formatter(),
             'user': request.env.user,
             'is_student': bool(student), 'is_parent': bool(parent), 'is_tutor': False,
             'enrollment': enrollment,
@@ -334,6 +335,7 @@ class StudentPortal(http.Controller, PortalMixin):
                 status_counts['completed'] += 1
 
         return request.render('tuition_management.portal_student_assignments', {
+            'fmt_dt': self._dt_formatter(),
             'user': request.env.user,
             'is_student': True, 'is_tutor': False, 'is_parent': False,
             'assignments': assignments,
@@ -373,6 +375,7 @@ class StudentPortal(http.Controller, PortalMixin):
                       or self._resolve_mimetype(a).startswith('image/')
         )
         return request.render('tuition_management.portal_student_assignment_detail', {
+            'fmt_dt': self._dt_formatter(),
             'user': request.env.user,
             'is_student': True, 'is_tutor': False, 'is_parent': False,
             'assignment': assignment,

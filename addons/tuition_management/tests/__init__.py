@@ -14,3 +14,4 @@ from . import test_assignment_compress
 from . import test_assignment_submission_access
 from . import test_portal_privacy
 from . import test_course_recent_lessons
+from . import test_portal_timezone

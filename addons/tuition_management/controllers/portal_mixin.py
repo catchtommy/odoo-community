@@ -163,6 +163,16 @@ class PortalMixin:
         utc_dt = pytz.UTC.localize(dt) if dt.tzinfo is None else dt
         return utc_dt.astimezone(self._user_pytz())
 
+    def _dt_formatter(self):
+        """``fmt_dt(datetime, format)`` for the templates: a stored (UTC) datetime
+        as text in the user's timezone. Never call strftime on one directly in a
+        portal template. The timezone is looked up once, so it is fine in loops."""
+        user_tz = self._user_pytz()
+
+        def fmt_dt(dt, fmt='%d %b %Y'):
+            return pytz.UTC.localize(dt).astimezone(user_tz).strftime(fmt) if dt else '—'
+        return fmt_dt
+
     def _fmt_dt(self, dt, fmt='%a %d %b %Y, %H:%M %Z'):
         """Convert UTC datetime to user timezone and return a formatted string."""
         local = self._to_user_tz(dt)
