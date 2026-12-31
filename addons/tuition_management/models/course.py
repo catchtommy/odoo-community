@@ -556,8 +556,9 @@ class CourseMaster(models.Model):
         for schedule in self.schedule_ids:
             schedule.write({'end_date': tomorrow, 'status': 'cancelled'})
 
-        # Delete all future occurrences regardless of status
-        future_occurrences = self.env['class.schedule.occurrence'].with_context(force_delete_lesson=True).sudo().search([
+        # Delete all future occurrences regardless of status, those hidden by a pause included
+        future_occurrences = self.env['class.schedule.occurrence'].with_context(
+            force_delete_lesson=True, active_test=False).sudo().search([
             ('course_id', '=', self.id),
             ('start_datetime', '>=', now),
         ])

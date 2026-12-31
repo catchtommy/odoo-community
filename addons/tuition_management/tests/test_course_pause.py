@@ -9,7 +9,7 @@ from odoo.tests.common import HttpCase, TransactionCase, new_test_user, tagged
 
 @tagged('post_install', '-at_install')
 class TestCoursePause(TransactionCase):
-    """Pausing a course removes its lessons for a period; resuming puts them back."""
+    """Pausing a course hides its lessons for a period; ending the pause puts them back."""
 
     @classmethod
     def setUpClass(cls):
@@ -65,10 +65,15 @@ class TestCoursePause(TransactionCase):
         wizard.action_confirm()
         return (course or self.course).pause_ids[:1]
 
-    def _resume_wizard(self, offset, course=None):
-        action = (course or self.course).action_change_pause()
-        return self.env['course.pause.change.wizard'].with_context(**action['context']).create(
-            {'resume_date': self._day(offset)})
+    def _until(self, offset):
+        return self._change_wizard(date_to=self._day(offset))
+
+    def _hidden(self):
+        return self.env['class.schedule.occurrence'].with_context(active_test=False).search([
+            ('course_id', '=', self.course.id), ('active', '=', False)])
+
+    def _on(self, offset):
+        return self._lessons().filtered(lambda o: o._schedule_local_date() == self._day(offset))
 
     def _change_wizard(self, **vals):
         action = self.course.action_change_pause()
@@ -110,7 +115,7 @@ class TestCoursePause(TransactionCase):
         gone = by_date[self._day(10)]
         self._pause(0, 10)
         self.assertEqual(len((completed | cancelled | marked | demo).exists()), 4)
-        self.assertFalse(gone.exists())
+        self.assertFalse(gone.active)
         # Calling it off doesn't duplicate the ones that stayed.
         self._remove_pause()
         dates = self._dates()
@@ -170,76 +175,182 @@ class TestCoursePause(TransactionCase):
             self.course.action_pause_course()
         self.assertEqual(len(self.course.pause_ids), 1)
 
+    def test_nothing_to_pause_without_upcoming_lessons(self):
+        course = self._make_course('Pause Empty')
+        now = fields.Datetime.now()
+        def lesson(start, **extra):
+            return self.env['class.schedule.occurrence'].create({
+                'name': 'Lesson', 'course_id': course.id, 'tutor_id': self.tutor_b.id,
+                'start_datetime': start, 'stop_datetime': start + timedelta(hours=1), **extra})
+        self.assertFalse(course.has_lessons_to_pause)
+        with self.assertRaisesRegex(UserError, 'no upcoming lessons'):
+            course.action_pause_course()
+        lesson(now - timedelta(days=2))
+        lesson(now + timedelta(days=2), is_demo=True)
+        lesson(now + timedelta(days=3), lesson_status='cancelled')
+        self.assertFalse(course.has_lessons_to_pause)
+        lesson(now + timedelta(days=4))
+        self.assertTrue(course.has_lessons_to_pause)
+        course.action_pause_course()
+
+    def test_change_pause_stays_when_every_lesson_is_paused(self):
+        self._pause((self.today - self.monday).days, 60)
+        self.assertFalse(self.course.has_lessons_to_pause)
+        self._remove_pause()
+        self.assertTrue(self.course.has_lessons_to_pause)
+
     def test_shared_room_survives(self):
         lesson = self._lessons().filtered(lambda o: o.start_datetime.date() == self._day(0))
         room = self.env['virtual.classroom.meeting'].create({
             'occurrence_id': lesson.id, 'provider': 'bbb', 'state': 'ready'})
         self._pause(0, 10)
-        self.assertFalse(lesson.exists())
+        self.assertFalse(lesson.active)
         self.assertTrue(room.exists())
-        self.assertEqual(room.course_id, self.course)
+        self._remove_pause()
+        self.assertEqual(room.occurrence_id, lesson)
 
-    # ── Resuming ──────────────────────────────────────────────────────────
-    def test_resume_on_a_day_without_class(self):
+    # ── Changing and removing ──────────────────────────────────────────────────────────
+    def test_first_class_is_shown_before_saving(self):
         original = self._dates()
         pause = self._pause(0, 24)
-        wizard = self._resume_wizard(9)  # a Wednesday
+        wizard = self._until(8)  # a Tuesday: the next class is on Thursday
         first = self._day(10)
-        self.assertIn('runs on Monday and Thursday', wizard.preview)
         self.assertIn('First class after the pause: %s, 10:00 (UTC)' % first.strftime('%a %d %b %Y'), wizard.preview)
-        self.assertIn('no class on the chosen day', wizard.preview)
         wizard.action_confirm()
         self.assertEqual(self._dates(), [d for d in original if d < self._day(0) or d >= first])
         self.assertEqual(pause.date_to, self._day(8))
+        # Same words in the banner.
+        self.assertIn('until %s. First class after the pause: %s' % (
+            self._day(8).strftime('%d %b %Y'), first.strftime('%a %d %b %Y')), self.course.pause_banner)
 
-    def test_one_date_changes_the_pause_both_ways(self):
+    def test_last_day_changes_the_pause_both_ways(self):
         original = self._dates()
         def expected(first, last):
             return [d for d in original if not self._day(first) <= d <= self._day(last)]
+        def count():
+            pause.invalidate_recordset()
+            return pause.removed_lesson_count
         pause = self._pause(0, 10)
-        self.assertIn('Classes resume from %s' % self._day(11).strftime('%d %b %Y'), self.course.pause_banner)
-        # Opens on the current date; saving it unchanged is refused.
+        # Opens on the current dates, as entered; saving it unchanged is refused.
         action = self.course.action_change_pause()
         form = Form(self.env[action['res_model']].with_context(**action['context']))
-        self.assertEqual(form.resume_date, self._day(11))
-        with self.assertRaisesRegex(UserError, 'current dates'):
+        self.assertEqual((form.date_from, form.date_to), (self._day(0), self._day(10)))
+        self.assertIn('Lessons removed by this pause: 4.', form.preview)
+        with self.assertRaisesRegex(UserError, 'same as before'):
             form.save().action_confirm()
         # Later: longer pause.
-        longer = self._resume_wizard(21)
-        self.assertIn('Lessons removed: 2. Lessons put back: 0.', longer.preview)
+        longer = self._until(20)
+        self.assertIn('More lessons removed: 2. Lessons put back: 0.', longer.preview)
         longer.action_confirm()
         self.assertEqual(self._dates(), expected(0, 20))
-        self.assertEqual((pause.date_to, pause.removed_lesson_count), (self._day(20), 6))
+        self.assertEqual((pause.date_to, count()), (self._day(20), 6))
         # Earlier: shorter pause.
-        shorter = self._resume_wizard(7)
-        self.assertIn('Lessons removed: 0. Lessons put back: 4.', shorter.preview)
+        shorter = self._until(6)
+        self.assertIn('More lessons removed: 0. Lessons put back: 4.', shorter.preview)
         shorter.action_confirm()
         self.assertEqual(self._dates(), expected(0, 6))
-        self.assertEqual((pause.date_to, pause.removed_lesson_count), (self._day(6), 2))
+        self.assertEqual((pause.date_to, count()), (self._day(6), 2))
         self.assertEqual(self.course.current_pause_id, pause)
+
+    def test_lessons_come_back_exactly_as_they_were(self):
+        """Rescheduled, moved and edited lessons are the same ones afterwards."""
+        wizard = self.env['cancel.lesson.wizard'].browse(self._on(0).action_cancel_lesson()['res_id'])
+        wizard.write({'reason': 'student_cancelled', 'reschedule': True, 'new_lesson_date': self._day(2)})
+        wizard.action_confirm_cancel()
+        edited = self._on(3)
+        edited.write({'stop_datetime': edited.stop_datetime + timedelta(minutes=30),
+                      'tutor_id': self.tutor_b.id, 'exclude_from_payroll': True})
+        moved = self._on(7)
+        moved.write({'start_datetime': moved.start_datetime + timedelta(days=1),
+                     'stop_datetime': moved.stop_datetime + timedelta(days=1)})
+        fnames = ['name', 'start_datetime', 'stop_datetime', 'tutor_id', 'is_rescheduled', 'rescheduled_from_id',
+                  'exclude_from_payroll', 'lesson_type', 'lesson_status']
+        before = self._lessons().read(fnames)
+        self._pause(0, 24)
+        self.assertNotIn(self._day(2), self._dates())
+        self._until(5).action_confirm()
+        self._until(30).action_confirm()
+        self._remove_pause()
+        self.assertEqual(self._lessons().read(fnames), before)
+        self.assertFalse(self._hidden())
+
+    def test_period_without_lessons_is_refused(self):
+        wizard = self.env['course.pause.wizard'].create({
+            'course_id': self.course.id, 'date_from': self._day(1), 'date_to': self._day(2), 'reason': 'x'})
+        self.assertIn('nothing to pause', wizard.preview)
+        with self.assertRaisesRegex(UserError, 'nothing to pause'):
+            wizard.action_confirm()
+        self._pause(0, 10)
+        with self.assertRaisesRegex(UserError, 'use Remove Pause'):
+            self._change_wizard(date_from=self._day(1), date_to=self._day(2)).action_confirm()
+
+    def test_hidden_lessons_are_left_out_of_reports_and_payroll(self):
+        first, last = self._day(0), self._day(10)
+        def counts():
+            self.env.flush_all()
+            result = []
+            for table, extra in (('tuition_subject_wise_report', ' AND subject_id = %d' % self.subject.id),
+                                 ('tuition_tutor_wise_report', ' AND tutor_id = %d' % self.tutor.id)):
+                self.env.cr.execute(
+                    'SELECT COALESCE(SUM(total_classes), 0) FROM ' + table +
+                    ' WHERE report_date BETWEEN %s AND %s' + extra, (first, last))
+                result.append(self.env.cr.fetchone()[0])
+            return result
+        self.assertEqual(counts(), [4, 4])
+        self._pause(0, 10)
+        self.assertEqual(counts(), [0, 0])
+        self.assertFalse(self.env['class.schedule.occurrence'].search([
+            ('tutor_id', '=', self.tutor.id), ('start_datetime', '>=', first), ('start_datetime', '<=', last)]))
+
+    def test_deleting_or_cancelling_leaves_no_hidden_lessons(self):
+        self._pause(0, 10)
+        self.assertEqual(len(self._hidden()), 4)
+        extra = self._make_schedule(self.course, self.tutor, tuesday=True, monday=False, thursday=False)
+        self.assertEqual(len(self._hidden()), 6)
+        extra.unlink()
+        self.assertEqual(len(self._hidden()), 4)
+        stage = self.env['course.cancellation.stage'].search([], limit=1)
+        self.course._execute_cancellation('Moved away', stage, resume_interest='no')
+        self.assertFalse(self._hidden())
+
+    def test_hidden_one_time_session_can_be_edited(self):
+        session = self._one_time(2)
+        self._pause(0, 10)
+        session.write({'schedule_hour': 16})
+        self.assertNotIn(self._day(2), self._dates())
+        self._remove_pause()
+        self.assertEqual(self._on(2).start_datetime.hour, 16)
+
+    def test_schedule_form_mentions_the_pause(self):
+        self.assertFalse(self.schedule.course_pause_banner)
+        self._pause(0, 10)
+        self.assertIn('Will be paused', self.schedule.course_pause_banner)
+
+    def test_lessons_cannot_be_archived_by_hand(self):
+        self.assertTrue(self.env['class.schedule.occurrence'].fields_get(['active'])['active']['readonly'])
 
     def test_start_date_can_be_moved(self):
         original = self._dates()
         def expected(first, last):
             return [d for d in original if not self._day(first) <= d <= self._day(last)]
         pause = self._pause(0, 10)
-        for first, resume in (
-            (-4, 11),  # starts earlier
-            (7, 11),   # starts later
-            (3, 25),   # both ends
-            (28, 39),  # moved completely after
-            (0, 11),   # and before
+        for first, last in (
+            (-4, 10),  # starts earlier
+            (7, 10),   # starts later
+            (3, 24),   # both ends
+            (28, 38),  # moved completely after
+            (0, 10),   # and before
         ):
-            with self.subTest(first=first, resume=resume):
-                wizard = self._change_wizard(date_from=self._day(first), resume_date=self._day(resume))
-                self.assertIn('Lessons removed', wizard.preview)
+            with self.subTest(first=first, last=last):
+                wizard = self._change_wizard(date_from=self._day(first), date_to=self._day(last))
+                self.assertIn('More lessons removed', wizard.preview)
                 wizard.action_confirm()
-                self.assertEqual(self._dates(), expected(first, resume - 1))
-                self.assertEqual((pause.date_from, pause.date_to), (self._day(first), self._day(resume - 1)))
+                self.assertEqual(self._dates(), expected(first, last))
+                self.assertEqual((pause.date_from, pause.date_to), (self._day(first), self._day(last)))
         with self.assertRaisesRegex(UserError, 'cannot start in the past'):
             self._change_wizard(date_from=self.today - timedelta(days=1)).action_confirm()
-        with self.assertRaisesRegex(UserError, 'use Remove Pause'):
-            self._change_wizard(resume_date=self._day(0)).action_confirm()
+        with self.assertRaisesRegex(UserError, 'on or after its first day'):
+            self._change_wizard(date_to=self._day(-1)).action_confirm()
 
     def test_running_pause(self):
         """It started three days ago (moved back in the database)."""
@@ -248,6 +359,8 @@ class TestCoursePause(TransactionCase):
         self.assertTrue(self.course.is_paused)
         with self.assertRaisesRegex(UserError, 'already started'):
             self._change_wizard(date_from=self.today).action_confirm()
+        with self.assertRaisesRegex(UserError, 'use End Pause Now'):
+            self._change_wizard(date_to=self.today - timedelta(days=1)).action_confirm()
         self._remove_pause()
         self.assertFalse(self.course.current_pause_id)
         self.assertFalse(self.course.pause_banner)
@@ -262,17 +375,10 @@ class TestCoursePause(TransactionCase):
         with self.assertRaisesRegex(UserError, 'cannot be put back'):
             self._remove_pause()
 
-    def test_resume_on_a_class_day(self):
-        self._pause(0, 24)
-        wizard = self._resume_wizard(7)
-        self.assertNotIn('no class on the chosen day', wizard.preview)
-        wizard.action_confirm()
-        self.assertIn(self._day(7), self._dates())
-
-    def test_resume_uses_days_changed_during_the_pause(self):
+    def test_days_changed_during_the_pause_are_used(self):
         self._pause(0, 24)
         self.schedule.write({'monday': False, 'thursday': False, 'wednesday': True})
-        self._resume_wizard(7).action_confirm()
+        self._until(6).action_confirm()
         restored = [d for d in self._dates() if self._day(0) <= d <= self._day(24)]
         self.assertEqual(restored, [self._day(9), self._day(16), self._day(23)])
 
@@ -290,7 +396,8 @@ class TestCoursePause(TransactionCase):
         other = self._make_course('Pause Other')
         self._make_schedule(other, self.tutor, start_date=self._day(0), end_date=self._day(10))
         self.schedule.write({'schedule_duration': 45})  # still editable
-        wizard = self._resume_wizard(2)
+        wizard = self._until(1)
+        self.assertIn('already has other lessons', wizard.preview)
         with self.assertRaisesRegex(UserError, 'already has other lessons'):
             wizard.action_confirm()
         self.schedule.write({'tutor_id': self.tutor_b.id})
@@ -306,6 +413,7 @@ class TestCoursePause(TransactionCase):
         form.date_to = self._day(10)
         form.reason = 'Exams'
         self.assertEqual(form.lesson_count, 4)
+        self.assertIn('Lessons removed: 4. First class after the pause: ', form.preview)
         form.save().action_confirm()
         self.assertIn('Will be paused from', self.course.pause_banner)
 
@@ -378,6 +486,8 @@ class TestCoursePausePortal(HttpCase):
             'course_id': course.id, 'tutor_id': tutor.id, 'schedule_type': 'recurring', 'wednesday': True,
             'start_date': today, 'end_date': wednesday + timedelta(days=21),
             'schedule_hour': 12, 'timezone': 'UTC'})
+        lesson = env['class.schedule.occurrence'].search([
+            ('course_id', '=', course.id), ('start_datetime', '=', datetime.combine(wednesday, time(12)))])
         full = wednesday.strftime('%a, %d %b %Y')
         pages = [
             ('pausep_student', '/my/courses/%d?week_offset=2' % enrollment.id, wednesday.strftime('%a %d %b, 12:00 UTC')),
@@ -398,6 +508,13 @@ class TestCoursePausePortal(HttpCase):
             'course_id': course.id, 'date_from': wednesday - timedelta(days=2),
             'date_to': wednesday + timedelta(days=2), 'reason': 'Exams'}).action_confirm()
         check(False)
+        # An old link to a removed lesson opens nothing.
+        self.assertFalse(lesson.active)
+        for url in ('/my/tutor/lesson/%d/attendance', '/my/student/lesson/%d/join-class'):
+            login = 'pausep_tutor' if 'tutor' in url else 'pausep_student'
+            self.authenticate(login, login)
+            response = self.url_open(url % lesson.id, allow_redirects=False)
+            self.assertIn(response.status_code, (302, 303))
         env['course.pause.change.wizard'].with_context(**course.action_change_pause()['context']).create({
-            'resume_date': wednesday - timedelta(days=1)}).action_confirm()
+            'date_to': wednesday - timedelta(days=1), 'date_from': wednesday - timedelta(days=9)}).action_confirm()
         check(True)

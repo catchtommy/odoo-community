@@ -20,7 +20,7 @@
                 <button name="action_start_virtual_class" string="Start Virtual Class" type="object" class="btn-success" icon="fa-video-camera" invisible="status not in ('active',)"/>
                 <button name="action_cancel_course" string="Cancel Course" type="object" class="btn-danger" icon="fa-times-circle" invisible="status == 'cancelled'"
                         groups="tuition_management.group_tuition_course_cancel,base.group_system"/>
-                <button name="action_pause_course" string="Pause Course" type="object" class="btn-warning" icon="fa-pause" invisible="status != 'active' or current_pause_id"
+                <button name="action_pause_course" string="Pause Course" type="object" class="btn-warning" icon="fa-pause" invisible="status != 'active' or current_pause_id or not has_lessons_to_pause"
                         groups="tuition_management.group_tuition_course_edit,base.group_system"/>
                 <button name="action_change_pause" string="Change Pause" type="object" class="btn-warning" icon="fa-pause"
                         invisible="not current_pause_id or status in ('completed', 'cancelled')"
@@ -28,6 +28,7 @@
                 <field name="status" widget="statusbar" statusbar_visible="draft,active,completed"/>
             </header>
             <field name="current_pause_id" invisible="1"/>
+            <field name="has_lessons_to_pause" invisible="1"/>
             <div class="alert alert-warning mb-0" role="status"
                  invisible="not current_pause_id or status in ('completed', 'cancelled')">
                 <i class="fa fa-pause me-1" title="Paused"/>
@@ -369,7 +370,7 @@
     </field>
 </record>
 
-<!-- Course Pause / Resume Wizards -->
+<!-- Pause Course and Change Pause windows -->
 <record id="view_course_pause_wizard_form" model="ir.ui.view">
     <field name="name">course.pause.wizard.form</field>
     <field name="model">course.pause.wizard</field>
@@ -393,11 +394,12 @@
             </group>
             <p class="text-muted">
                 Both days are included. Classes continue by themselves after the last day.
-                The lessons below are removed from the student, parent and tutor accounts.
+                The lessons in this period are removed from the student, parent and tutor accounts, and are
+                not made up later. Demo sessions, and lessons already marked or cancelled, stay.
             </p>
             <field name="lesson_count" invisible="1"/>
-            <div class="alert alert-info" role="status" invisible="lesson_count">
-                There are no upcoming lessons in this period.
+            <div class="alert alert-info" role="status">
+                <field name="preview" readonly="1" nolabel="1"/>
             </div>
             <group string="Lessons to Remove" invisible="not lesson_count">
                 <field name="lesson_ids" nolabel="1" colspan="2" readonly="1">
@@ -409,7 +411,8 @@
                 </field>
             </group>
             <footer>
-                <button name="action_confirm" type="object" string="Pause Course" class="btn-primary"/>
+                <button name="action_confirm" type="object" string="Pause Course" class="btn-primary"
+                        invisible="not lesson_count"/>
                 <button string="Go Back" special="cancel" class="btn-secondary"/>
             </footer>
         </form>
@@ -424,12 +427,13 @@
             <group>
                 <field name="has_started" invisible="1"/>
                 <field name="date_from" required="1" readonly="has_started"/>
-                <field name="resume_date" required="1"/>
+                <field name="date_to" required="1"/>
             </group>
             <p class="text-muted">
-                <span invisible="not has_started">This pause has started, so only its end can be changed. </span>
-                Lessons are removed or put back to match the dates. Remove Pause cancels the pause and
-                puts all its upcoming lessons back.
+                Both days are included. Lessons are removed, or put back exactly as they were, to match the dates.
+                <span invisible="not has_started">This pause has started, so only its last day can be changed.
+                To start classes again today, use End Pause Now.</span>
+                <span invisible="has_started">To cancel the pause and put all its lessons back, use Remove Pause.</span>
             </p>
             <div class="alert alert-info" role="status" invisible="not preview">
                 <field name="preview" readonly="1" nolabel="1"/>
@@ -441,7 +445,10 @@
             <footer>
                 <button name="action_confirm" type="object" string="Save" class="btn-primary"/>
                 <button name="action_remove_pause" type="object" string="Remove Pause" class="btn-danger"
-                        confirm="Remove this pause and put its upcoming lessons back?"/>
+                        invisible="has_started" confirm="Remove this pause and put all its lessons back?"/>
+                <button name="action_remove_pause" type="object" string="End Pause Now" class="btn-danger"
+                        invisible="not has_started"
+                        confirm="End this pause and put its lessons from now on back? Lessons whose time has already passed stay removed."/>
                 <button string="Go Back" special="cancel" class="btn-secondary"/>
             </footer>
         </form>

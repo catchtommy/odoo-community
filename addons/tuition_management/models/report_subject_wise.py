@@ -53,6 +53,7 @@ class TuitionSubjectWiseReport(models.Model):
                     JOIN course_master course ON course.id = occ.course_id
                     LEFT JOIN subject_master subject ON subject.id = course.subject_id
                     WHERE occ.start_datetime IS NOT NULL
+                      AND occ.active  -- not removed by a course pause
                 )
                 SELECT
                     (
@@ -131,6 +132,7 @@ class TuitionSubjectWiseWizard(models.TransientModel):
             LEFT JOIN subject_master subject ON subject.id = course.subject_id
             WHERE occ.start_datetime >= %s
               AND occ.start_datetime < %s
+              AND occ.active  -- not removed by a course pause
               {extra_sql}
             GROUP BY COALESCE(course.category_id, subject.category_id), course.subject_id
             ORDER BY COALESCE(course.category_id, subject.category_id), course.subject_id

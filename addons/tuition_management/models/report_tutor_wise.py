@@ -63,6 +63,7 @@ class TuitionTutorWiseReport(models.Model):
                     LEFT JOIN subject_master subject ON subject.id = course.subject_id
                     LEFT JOIN subject_category category ON category.id = COALESCE(course.category_id, subject.category_id)
                     WHERE occ.start_datetime IS NOT NULL
+                      AND occ.active  -- not removed by a course pause
                       AND occ.tutor_id IS NOT NULL  -- sessions run without a tutor are not tutor work
                 )
                 SELECT
@@ -188,6 +189,7 @@ class TuitionTutorWiseWizard(models.TransientModel):
             LEFT JOIN subject_category category ON category.id = COALESCE(course.category_id, subject.category_id)
             WHERE occ.start_datetime >= %s
               AND occ.start_datetime < %s
+              AND occ.active  -- not removed by a course pause
               -- Sessions run without a tutor (e.g. coordinator-led) are not tutor work.
               AND occ.tutor_id IS NOT NULL
               {extra_sql}

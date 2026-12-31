@@ -10,7 +10,7 @@ from odoo.exceptions import UserError, ValidationError
 
 from .user_permission import require_permission
 
-DAY_FIELDS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
+PAYMENT_REMINDER = 'the payment subscription must be changed manually to reflect this pause in the monthly payment.'
 
 
 def _fmt_date(day):
@@ -18,18 +18,26 @@ def _fmt_date(day):
 
 
 class CoursePause(models.Model):
-    """A period, both days included, in which a course has no lessons. Its
-    upcoming lessons are deleted when the pause is made, and none are generated
-    on these days. Days are in the timezone of the lesson's schedule."""
+    """A period, both days included, in which a course has no lessons.
+
+    Its lessons on these days are hidden (``active`` off), not deleted, so that
+    they come back exactly as they were when the pause is shortened or removed.
+    Lessons a schedule generates on these days are created hidden too. Days are
+    in the timezone of the lesson's schedule."""
     _name = 'course.pause'
     _description = 'Course Pause'
     _order = 'date_from desc, id desc'
 
     course_id = fields.Many2one('course.master', string='Course', required=True, ondelete='cascade', index=True)
-    date_from = fields.Date(string='Paused From', required=True)
-    date_to = fields.Date(string='Paused Until', required=True)
+    date_from = fields.Date(string='Pause From', required=True)
+    date_to = fields.Date(string='Pause Until', required=True, help='Last day without classes.')
     reason = fields.Text(string='Reason')
-    removed_lesson_count = fields.Integer(string='Lessons Removed', readonly=True)
+    removed_lesson_count = fields.Integer(string='Lessons Removed', compute='_compute_removed_lesson_count')
+
+    def _compute_removed_lesson_count(self):
+        for rec in self:
+            rec.removed_lesson_count = len(
+                rec.course_id._lessons_between(rec.date_from, rec.date_to).filtered(lambda o: not o.active))
 
     @api.constrains('date_from', 'date_to')
     def _check_dates(self):
@@ -48,7 +56,22 @@ class CourseMasterPause(models.Model):
     pause_banner = fields.Char(compute='_compute_current_pause')
     is_paused = fields.Boolean(string='Paused Now', compute='_compute_current_pause', search='_search_is_paused')
 
-    @api.depends('pause_ids.date_from', 'pause_ids.date_to')
+    has_lessons_to_pause = fields.Boolean(
+        compute='_compute_has_lessons_to_pause',
+        help='The course has upcoming lessons. Without any, there is nothing to pause.')
+
+    @api.depends('occurrence_ids.start_datetime', 'occurrence_ids.lesson_status', 'occurrence_ids.is_demo',
+                 'occurrence_ids.active')
+    def _compute_has_lessons_to_pause(self):
+        upcoming = dict(self.env['class.schedule.occurrence'].sudo()._read_group([
+            ('course_id', 'in', self._origin.ids), ('lesson_status', '=', 'scheduled'),
+            ('is_demo', '=', False), ('start_datetime', '>=', fields.Datetime.now()),
+        ], ['course_id'], ['__count']))
+        for rec in self:
+            rec.has_lessons_to_pause = bool(upcoming.get(rec._origin.sudo()))
+
+    @api.depends('pause_ids.date_from', 'pause_ids.date_to',
+                 'occurrence_ids.start_datetime', 'occurrence_ids.lesson_status', 'occurrence_ids.active')
     def _compute_current_pause(self):
         today = fields.Date.context_today(self)
         for rec in self:
@@ -58,9 +81,9 @@ class CourseMasterPause(models.Model):
             rec.is_paused = bool(pause) and pause.date_from <= today
             rec.pause_banner = False
             if pause:
-                rec.pause_banner = '%s from %s to %s. Classes resume from %s.' % (
+                rec.pause_banner = '%s from %s until %s. %s' % (
                     'Paused' if rec.is_paused else 'Will be paused', _fmt_date(pause.date_from),
-                    _fmt_date(pause.date_to), _fmt_date(pause.date_to + timedelta(days=1)))
+                    _fmt_date(pause.date_to), rec._first_class_text(pause.date_to))
 
     def _search_is_paused(self, operator, value):
         if operator != 'in':
@@ -75,15 +98,15 @@ class CourseMasterPause(models.Model):
             domain.append([('id', 'not in', paused.ids)])
         return fields.Domain.OR(domain)
 
-    def _pause_ranges(self, exclude=None):
+    def _pause_ranges(self):
         """(first day, last day) of each pause of this course."""
-        pauses = self.env['course.pause'].sudo().search([
-            ('course_id', 'in', self._origin.ids)])
-        return [(p.date_from, p.date_to) for p in pauses if p != exclude]
+        pauses = self.env['course.pause'].sudo().search([('course_id', 'in', self._origin.ids)])
+        return [(p.date_from, p.date_to) for p in pauses]
 
     def _lessons_between(self, date_from, date_to):
-        """This course's lessons on these days, each in its own schedule's timezone."""
-        lessons = self.env['class.schedule.occurrence'].sudo().search([
+        """This course's lessons on these days, hidden ones included, each in
+        its own schedule's timezone."""
+        lessons = self.env['class.schedule.occurrence'].sudo().with_context(active_test=False).search([
             ('course_id', '=', self._origin.id),
             # A day of margin each side covers every timezone.
             ('start_datetime', '>=', datetime.combine(date_from - timedelta(days=1), time.min)),
@@ -97,73 +120,49 @@ class CourseMasterPause(models.Model):
         from their demo session."""
         now = fields.Datetime.now()
         return self._lessons_between(date_from, date_to).filtered(
-            lambda o: o.lesson_status == 'scheduled' and o.start_datetime >= now
+            lambda o: o.active and o.lesson_status == 'scheduled' and o.start_datetime >= now
             and not o.attendance_marked and not o.is_demo)
 
-    def _remove_paused_lessons(self, lessons):
-        """Delete lessons. The course's shared BBB room belongs to one lesson
-        and would be deleted with it, so hand it to a lesson that stays."""
-        rooms = self.env['virtual.classroom.meeting'].sudo().search([
-            ('occurrence_id', 'in', lessons.ids), ('provider', '=', 'bbb')])
-        for room in rooms:
-            keep = self.env['class.schedule.occurrence'].sudo().search([
-                ('course_id', '=', self.id), ('id', 'not in', lessons.ids),
-            ], order='start_datetime', limit=1)
-            if keep:
-                room.occurrence_id = keep
-        lessons.unlink()
+    def _lessons_to_restore(self, date_from=None, date_to=None):
+        """Upcoming hidden lessons, except on the days that stay paused."""
+        hidden = self.env['class.schedule.occurrence'].sudo().with_context(active_test=False).search([
+            ('course_id', '=', self._origin.id), ('active', '=', False),
+            ('start_datetime', '>=', fields.Datetime.now())])
+        if not date_from:
+            return hidden
+        return hidden.filtered(lambda o: not date_from <= o._schedule_local_date() <= date_to)
 
-    def _lessons_to_restore(self, date_from, date_to, exclude_pause):
-        """Values of the schedules' lessons on these days, as if
-        ``exclude_pause`` did not exist. Days on which a schedule still has a
-        lesson (e.g. one cancelled before the pause) are left alone."""
-        self.ensure_one()
-        paused = self._pause_ranges(exclude=exclude_pause)
-        taken = {(o.schedule_id.id, o._schedule_local_date())
-                 for o in self._lessons_between(date_from, date_to) if o.schedule_id}
-        now = fields.Datetime.now()
-        vals_list = []
-        for schedule in self.sudo().schedule_ids.filtered(lambda s: s.status != 'cancelled'):
-            if schedule.schedule_type == 'one_time':
-                day = schedule.schedule_date
-                if (day and date_from <= day <= date_to
-                        and not any(f <= day <= t for f, t in paused)
-                        and schedule._lesson_start_utc(day) > now):
-                    found = [schedule._one_time_lesson_vals()]
-                else:
-                    found = []
-            elif schedule.start_date and schedule.end_date:
-                found = schedule._recurring_lesson_vals(
-                    max(date_from, schedule.start_date), min(date_to, schedule.end_date), paused)
-            else:
-                found = []
-            tz = pytz.timezone(schedule.timezone or 'UTC')
-            vals_list += [
-                v for v in found
-                if (schedule.id, pytz.utc.localize(v['start_datetime']).astimezone(tz).date()) not in taken]
-        return sorted(vals_list, key=lambda v: v['start_datetime'])
-
-    def _check_restored_lessons_free(self, vals_list):
-        """The tutor may have been booked elsewhere during the pause."""
-        Occurrence = self.env['class.schedule.occurrence'].sudo()
+    def _get_restore_clashes(self, lessons):
+        """Why these hidden lessons can't return, or False: the tutor may have
+        been booked elsewhere during the pause."""
         clashes = []
-        for vals in vals_list:
-            if not vals['tutor_id']:
-                continue
-            clash = Occurrence.search([
-                ('tutor_id', '=', vals['tutor_id']),
-                ('lesson_status', '!=', 'cancelled'),
-                ('start_datetime', '<', vals['stop_datetime']),
-                ('stop_datetime', '>', vals['start_datetime']),
-            ], limit=1)
-            if clash:
+        for lesson in lessons:
+            for clash in lesson.with_context(active_test=True)._find_tutor_time_conflicts(
+                    lesson.start_datetime, lesson.stop_datetime)[:1]:
                 clashes.append('• %s: %s (%s)' % (clash.tutor_id.name, clash.name, clash.lesson_time_display))
-        if clashes:
-            more = '\n… and %d more.' % (len(clashes) - 5) if len(clashes) > 5 else ''
-            raise UserError(
-                'The lessons cannot be put back: the tutor already has other lessons at the '
-                'same time.\n\n%s%s\n\nChange the tutor or time in the course\'s schedule, then try again.'
-                % ('\n'.join(clashes[:5]), more))
+        if not clashes:
+            return False
+        more = '\n… and %d more.' % (len(clashes) - 5) if len(clashes) > 5 else ''
+        return (
+            'The lessons cannot be put back: the tutor already has other lessons at the '
+            'same time.\n\n%s%s\n\nChange the tutor or time in the course\'s schedule, then try again.'
+            % ('\n'.join(clashes[:5]), more))
+
+    def _first_class_text(self, last_day, restored=None):
+        """The first class after a pause ending on ``last_day``. ``restored``:
+        hidden lessons that the change being previewed puts back."""
+        self.ensure_one()
+        lessons = self.env['class.schedule.occurrence'].sudo().search([
+            ('course_id', '=', self._origin.id), ('lesson_status', '=', 'scheduled'), ('is_demo', '=', False),
+            ('start_datetime', '>=', max(fields.Datetime.now(), datetime.combine(last_day, time.min))),
+        ], limit=20)
+        lessons = (lessons | (restored or lessons)).filtered(lambda o: o._schedule_local_date() > last_day)
+        first = lessons.sorted('start_datetime')[:1]
+        if not first:
+            return 'There are no classes after the pause: check the end date of the course\'s schedule.'
+        tz_name = first.schedule_id.timezone or 'UTC'
+        local = pytz.utc.localize(first.start_datetime).astimezone(pytz.timezone(tz_name))
+        return 'First class after the pause: %s (%s).' % (local.strftime('%a %d %b %Y, %H:%M'), tz_name)
 
     def _open_pause_wizard(self, name, model, context):
         return {
@@ -179,6 +178,8 @@ class CourseMasterPause(models.Model):
         if self.current_pause_id:
             raise UserError('This course already has a pause from %s to %s. Use Change Pause to change it.' % (
                 _fmt_date(self.current_pause_id.date_from), _fmt_date(self.current_pause_id.date_to)))
+        if not self.has_lessons_to_pause:
+            raise UserError('This course has no upcoming lessons, so there is nothing to pause.')
 
     def action_pause_course(self):
         self._check_can_pause()
@@ -193,8 +194,18 @@ class CourseMasterPause(models.Model):
             'Change Pause', 'course.pause.change.wizard', {'default_pause_id': self.current_pause_id.id})
 
 
+class ClassSchedulePause(models.Model):
+    _inherit = 'class.schedule'
+
+    course_pause_banner = fields.Char(related='course_id.pause_banner')
+
+
 class ClassScheduleOccurrencePause(models.Model):
     _inherit = 'class.schedule.occurrence'
+
+    # Off while the course is paused on this day. Readonly: only a pause sets
+    # it, and staff get no Archive action.
+    active = fields.Boolean(default=True, readonly=True, copy=False, index=True)
 
     def _schedule_local_date(self):
         """The lesson's date in its schedule's timezone."""
@@ -202,13 +213,13 @@ class ClassScheduleOccurrencePause(models.Model):
         tz = pytz.timezone(self.schedule_id.timezone or 'UTC')
         return pytz.utc.localize(self.start_datetime).astimezone(tz).date()
 
-    @api.constrains('start_datetime', 'course_id', 'lesson_status')
+    @api.constrains('start_datetime', 'course_id', 'lesson_status', 'active')
     def _check_course_not_paused(self):
         """No upcoming lesson may be put on a paused day, whichever way it is
         made: one-time session, reschedule or reverted cancellation."""
         now = fields.Datetime.now()
         upcoming = self.filtered(
-            lambda o: o.course_id and o.lesson_status == 'scheduled' and not o.is_demo and o.start_datetime >= now)
+            lambda o: o.active and o.course_id and o.lesson_status == 'scheduled' and not o.is_demo and o.start_datetime >= now)
         for course, lessons in upcoming.grouped('course_id').items():
             ranges = course._pause_ranges()
             if not ranges:
@@ -233,6 +244,7 @@ class CoursePauseWizard(models.TransientModel):
     reason = fields.Text(string='Reason')
     lesson_ids = fields.Many2many('class.schedule.occurrence', string='Lessons to Remove', compute='_compute_lessons')
     lesson_count = fields.Integer(compute='_compute_lessons')
+    preview = fields.Text(compute='_compute_lessons')
 
     @api.model
     def default_get(self, fields_list):
@@ -249,6 +261,13 @@ class CoursePauseWizard(models.TransientModel):
             lessons = wiz.course_id._lessons_to_pause(wiz.date_from, wiz.date_to) if valid else False
             wiz.lesson_ids = lessons
             wiz.lesson_count = len(lessons or [])
+            if not valid:
+                wiz.preview = 'The last day of the pause must be on or after its first day.'
+            elif not lessons:
+                wiz.preview = 'There are no upcoming lessons in this period, so there is nothing to pause.'
+            else:
+                wiz.preview = 'Lessons removed: %d. %s' % (
+                    len(lessons), wiz.course_id._first_class_text(wiz.date_to))
 
     def action_confirm(self):
         self.ensure_one()
@@ -265,22 +284,21 @@ class CoursePauseWizard(models.TransientModel):
             raise UserError('Please enter the reason for the pause.')
 
         lessons = course._lessons_to_pause(date_from, date_to)
-        count = len(lessons)
-        pause = self.env['course.pause'].sudo().create({
-            'course_id': course.id, 'date_from': date_from, 'date_to': date_to,
-            'reason': reason, 'removed_lesson_count': count,
-        })
-        course._remove_paused_lessons(lessons)
+        if not lessons:
+            raise UserError('There are no upcoming lessons in this period, so there is nothing to pause.')
+        self.env['course.pause'].sudo().create({
+            'course_id': course.id, 'date_from': date_from, 'date_to': date_to, 'reason': reason})
+        lessons.write({'active': False})
 
         course.message_post(
             body=Markup(
-                '<b>Course Paused</b> — %s to %s<br/>'
+                '<b>Course Paused</b> — from %s until %s<br/>'
                 'Paused by: <b>%s</b><br/>'
                 'Reason: %s<br/>'
                 'Lessons removed: <b>%s</b><br/>'
-                'Reminder: the payment subscription must be changed manually to reflect this pause '
-                'in the monthly payment.'
-            ) % (_fmt_date(pause.date_from), _fmt_date(pause.date_to), self.env.user.name, reason, count),
+                'Reminder: %s'
+            ) % (_fmt_date(date_from), _fmt_date(date_to), self.env.user.name, reason, len(lessons),
+                 PAYMENT_REMINDER),
             subtype_xmlid='mail.mt_note',
         )
         return {'type': 'ir.actions.act_window_close'}
@@ -294,10 +312,8 @@ class CoursePauseChangeWizard(models.TransientModel):
 
     pause_id = fields.Many2one('course.pause', string='Pause', required=True, ondelete='cascade')
     has_started = fields.Boolean(compute='_compute_has_started')
-    date_from = fields.Date(string='Paused From')
-    resume_date = fields.Date(
-        string='Classes Resume From',
-        help="Lessons continue on the schedule's own weekdays from this date.")
+    date_from = fields.Date(string='Pause From')
+    date_to = fields.Date(string='Pause Until', help='Last day without classes.')
     preview = fields.Text(compute='_compute_preview')
 
     @api.model
@@ -306,7 +322,7 @@ class CoursePauseChangeWizard(models.TransientModel):
         pause = self.env['course.pause'].browse(res.get('pause_id'))
         if pause:
             res.setdefault('date_from', pause.date_from)
-            res.setdefault('resume_date', pause.date_to + timedelta(days=1))
+            res.setdefault('date_to', pause.date_to)
         return res
 
     @api.depends('pause_id')
@@ -315,75 +331,51 @@ class CoursePauseChangeWizard(models.TransientModel):
         for wiz in self:
             wiz.has_started = bool(wiz.pause_id) and wiz.pause_id.date_from < today
 
+    def _is_changed(self):
+        return (self.date_from, self.date_to) != (self.pause_id.date_from, self.pause_id.date_to)
+
     def _get_problem(self):
         """Why the chosen dates can't be saved, or False."""
         self.ensure_one()
         pause, today = self.pause_id, fields.Date.context_today(self)
-        if not self.date_from or not self.resume_date:
-            return 'Please enter both dates.'
+        remove = 'End Pause Now' if self.has_started else 'Remove Pause'
+        if not self.date_from or not self.date_to:
+            return 'Please enter the first and last day of the pause.'
         if self.date_from != pause.date_from:
             if self.has_started:
                 return 'This pause has already started, so its start date cannot be changed.'
             if self.date_from < today:
                 return 'A pause cannot start in the past.'
-        if self.resume_date <= self.date_from:
-            return 'Classes must resume after the pause starts. To cancel the pause, use Remove Pause.'
-        if self.resume_date < today:
-            return 'Classes cannot resume from a date in the past.'
-        if (self.date_from, self.resume_date) == (pause.date_from, pause.date_to + timedelta(days=1)):
-            return 'These are the current dates. Choose other dates to change the pause.'
-        return False
+        if self.date_to < self.date_from:
+            return 'The last day of the pause must be on or after its first day.'
+        if self.date_to < today:
+            return 'The last day of the pause cannot be in the past. To end the pause today, use %s.' % remove
+        if not self._is_changed():
+            return False
+        course = pause.course_id
+        in_period = course._lessons_between(self.date_from, self.date_to)
+        if not in_period.filtered(lambda o: not o.active) and not self._lessons_to_remove():
+            return 'There are no lessons in this period, so there is nothing to pause. To cancel the pause, use %s.' % remove
+        return course._get_restore_clashes(self._lessons_to_restore())
 
     def _lessons_to_remove(self):
-        return self.pause_id.course_id._lessons_to_pause(self.date_from, self.resume_date - timedelta(days=1))
+        return self.pause_id.course_id._lessons_to_pause(self.date_from, self.date_to)
 
     def _lessons_to_restore(self):
-        """Lessons of the days that were paused and no longer are."""
-        pause, one_day = self.pause_id, timedelta(days=1)
-        restore = pause.course_id._lessons_to_restore
-        return (
-            restore(pause.date_from, min(pause.date_to, self.date_from - one_day), pause)
-            + restore(max(pause.date_from, self.resume_date), pause.date_to, pause))
+        return self.pause_id.course_id._lessons_to_restore(self.date_from, self.date_to)
 
-    @api.depends('pause_id', 'date_from', 'resume_date')
+    @api.depends('pause_id', 'date_from', 'date_to')
     def _compute_preview(self):
         for wiz in self:
             wiz.preview = wiz.pause_id and (wiz._get_problem() or wiz._get_preview())
 
     def _get_preview(self):
-        day, course = self.resume_date, self.pause_id.course_id
         restored = self._lessons_to_restore()
-        lines = ['Lessons removed: %d. Lessons put back: %d.' % (len(self._lessons_to_remove()), len(restored))]
-
-        # First class after the pause: a restored lesson or one already there.
-        Schedule = self.env['class.schedule'].sudo()
-        candidates = []
-        for vals in restored:
-            tz_name = Schedule.browse(vals['schedule_id']).timezone or 'UTC'
-            if pytz.utc.localize(vals['start_datetime']).astimezone(pytz.timezone(tz_name)).date() >= day:
-                candidates.append((vals['start_datetime'], tz_name))
-        existing = self.env['class.schedule.occurrence'].sudo().search([
-            ('course_id', '=', course.id), ('lesson_status', '=', 'scheduled'), ('is_demo', '=', False),
-            ('start_datetime', '>=', max(fields.Datetime.now(),
-                                         datetime.combine(day - timedelta(days=1), time.min))),
-        ], order='start_datetime', limit=20).filtered(lambda o: o._schedule_local_date() >= day)[:1]
-        if existing:
-            candidates.append((existing.start_datetime, existing.schedule_id.timezone or 'UTC'))
-        if not candidates:
-            lines.append('There are no classes after the pause: check the end date of the course\'s schedule.')
-            return ' '.join(lines)
-        start, tz_name = min(candidates)
-        local = pytz.utc.localize(start).astimezone(pytz.timezone(tz_name))
-        lines.append('First class after the pause: %s (%s).' % (local.strftime('%a %d %b %Y, %H:%M'), tz_name))
-        if local.date() != day:
-            weekly = course.sudo().schedule_ids.filtered(
-                lambda s: s.schedule_type == 'recurring' and s.status != 'cancelled'
-                and s.end_date and s.end_date >= day)
-            weekdays = [d.capitalize() for d in DAY_FIELDS if any(weekly.mapped(d))]
-            if weekdays:
-                lines.append('The schedule runs on %s, so there is no class on the chosen day.' % (
-                    ' and '.join(filter(None, [', '.join(weekdays[:-1]), weekdays[-1]]))))
-        return ' '.join(lines)
+        if self._is_changed():
+            counts = 'More lessons removed: %d. Lessons put back: %d.' % (len(self._lessons_to_remove()), len(restored))
+        else:
+            counts = 'Lessons removed by this pause: %d.' % self.pause_id.removed_lesson_count
+        return '%s %s' % (counts, self.pause_id.course_id._first_class_text(self.date_to, restored))
 
     def _check_can_change(self):
         self.ensure_one()
@@ -393,10 +385,10 @@ class CoursePauseChangeWizard(models.TransientModel):
         if self.pause_id.date_to < fields.Date.context_today(self):
             raise UserError('This pause has already ended.')
 
-    def _log(self, course, title, details, payment):
-        course.message_post(
+    def _log(self, title, details, reminder):
+        self.pause_id.course_id.message_post(
             body=Markup('<b>%s</b><br/>Changed by: <b>%s</b><br/>%s<br/>Reminder: %s') % (
-                title, self.env.user.name, details, payment),
+                title, self.env.user.name, details, reminder),
             subtype_xmlid='mail.mt_note',
         )
 
@@ -405,44 +397,37 @@ class CoursePauseChangeWizard(models.TransientModel):
         problem = self._get_problem()
         if problem:
             raise UserError(problem)
-        pause, date_to = self.pause_id.sudo(), self.resume_date - timedelta(days=1)
-        course = self.pause_id.course_id
-        lessons, vals_list = self._lessons_to_remove(), self._lessons_to_restore()
-        removed = len(lessons)
-        course._remove_paused_lessons(lessons)
-        course._check_restored_lessons_free(vals_list)
-        pause.write({
-            'date_from': self.date_from, 'date_to': date_to,
-            'removed_lesson_count': max(pause.removed_lesson_count + removed - len(vals_list), 0),
-        })
-        self.env['class.schedule.occurrence'].sudo().create(vals_list)
+        if not self._is_changed():
+            raise UserError('The dates are the same as before. Choose other dates to change the pause.')
+        removed, restored = self._lessons_to_remove(), self._lessons_to_restore()
+        self.pause_id.sudo().write({'date_from': self.date_from, 'date_to': self.date_to})
+        removed.write({'active': False})
+        restored.write({'active': True})
         self._log(
-            course, 'Course Pause Changed',
-            'Paused from %s to %s. Lessons removed: %d. Lessons put back: %d.' % (
-                _fmt_date(self.date_from), _fmt_date(date_to), removed, len(vals_list)),
-            'the payment subscription must be changed manually to reflect this pause in the monthly payment.')
+            'Course Pause Changed',
+            'Paused from %s until %s. More lessons removed: %d. Lessons put back: %d.' % (
+                _fmt_date(self.date_from), _fmt_date(self.date_to), len(removed), len(restored)),
+            PAYMENT_REMINDER)
         return {'type': 'ir.actions.act_window_close'}
 
     def action_remove_pause(self):
         """Put the pause's upcoming lessons back. A pause that already started
         stays in the history, ended yesterday; otherwise it is deleted."""
         self._check_can_change()
-        pause, course = self.pause_id.sudo(), self.pause_id.course_id
-        today = fields.Date.context_today(self)
-        vals_list = course._lessons_to_restore(max(pause.date_from, today), pause.date_to, pause)
-        course._check_restored_lessons_free(vals_list)
-        details = 'It was from %s to %s. Lessons put back: %d.' % (
-            _fmt_date(pause.date_from), _fmt_date(pause.date_to), len(vals_list))
+        pause = self.pause_id.sudo()
+        restored = pause.course_id._lessons_to_restore()
+        clashes = pause.course_id._get_restore_clashes(restored)
+        if clashes:
+            raise UserError(clashes)
         self._log(
-            course, 'Course Pause Removed', details,
+            'Course Pause Ended' if self.has_started else 'Course Pause Removed',
+            'It was from %s until %s. Lessons put back: %d.' % (
+                _fmt_date(pause.date_from), _fmt_date(pause.date_to), len(restored)),
             'if the payment subscription was paused for this break, activate it again manually, '
             'otherwise the parent will not be invoiced.')
         if self.has_started:
-            pause.write({
-                'date_to': today - timedelta(days=1),
-                'removed_lesson_count': max(pause.removed_lesson_count - len(vals_list), 0),
-            })
+            pause.date_to = fields.Date.context_today(self) - timedelta(days=1)
         else:
             pause.unlink()
-        self.env['class.schedule.occurrence'].sudo().create(vals_list)
+        restored.write({'active': True})
         return {'type': 'ir.actions.act_window_close'}

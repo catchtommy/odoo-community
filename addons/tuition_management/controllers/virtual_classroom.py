@@ -46,7 +46,7 @@ class VirtualClassroomPortal(http.Controller, PortalMixin):
         # Allow any tutor who has access to the course to launch the class —
         # this supports monitoring/co-tutors who are on the course but not
         # assigned to this specific occurrence.
-        if not tutor or not occurrence.exists():
+        if not tutor or not occurrence.exists().active:
             return request.redirect('/my/tutor/schedule')
         course = occurrence.course_id
         # Allow any tutor who is the primary tutor OR in the supporting tutors set
@@ -67,7 +67,7 @@ class VirtualClassroomPortal(http.Controller, PortalMixin):
         fallback = request.httprequest.referrer or '/my/student/schedule'
         student = self._get_student()
         occurrence = request.env['class.schedule.occurrence'].sudo().browse(occurrence_id)
-        if not student or not occurrence.exists():
+        if not student or not occurrence.exists().active:
             return request.redirect('/my/student/schedule')
         try:
             url = request.env['virtual.classroom.service'].get_student_join_url(occurrence, student)

@@ -273,7 +273,9 @@ class CourseStudyMaterial(models.Model):
     def lesson_label(self, tz_name=None):
         """Lesson date/time for the portal templates ('' when not linked)."""
         self.ensure_one()
-        return self._format_lesson(self.sudo().occurrence_id, tz_name)
+        lesson = self.sudo().occurrence_id
+        # A lesson removed by a course pause isn't shown anywhere.
+        return self._format_lesson(lesson, tz_name) if lesson.active else ''
 
     @api.model
     def _lesson_choices(self, course, tz_name, include=None, limit=30):

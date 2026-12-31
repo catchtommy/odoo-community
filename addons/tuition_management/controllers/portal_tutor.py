@@ -421,7 +421,7 @@ class TutorPortal(http.Controller, PortalMixin):
         if not tutor:
             return request.redirect('/my/tutor/courses')
         occurrence = request.env['class.schedule.occurrence'].sudo().browse(occurrence_id)
-        if not occurrence.exists():
+        if not occurrence.exists().active:
             return request.redirect('/my/tutor/courses')
         if occurrence.tutor_id and occurrence.tutor_id != tutor:
             return request.redirect('/my/tutor/courses')
@@ -479,7 +479,7 @@ class TutorPortal(http.Controller, PortalMixin):
         if not tutor:
             return request.redirect('/my/tutor/courses')
         occurrence = request.env['class.schedule.occurrence'].sudo().browse(occurrence_id)
-        if not occurrence.exists():
+        if not occurrence.exists().active:
             return request.redirect('/my/tutor/courses')
         if occurrence.tutor_id and occurrence.tutor_id != tutor:
             return request.redirect('/my/tutor/courses')

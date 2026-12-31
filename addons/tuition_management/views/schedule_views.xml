@@ -18,6 +18,10 @@
         <field name="arch" type="xml">
             <form string="Class Schedule">
                 <sheet>
+                    <div class="alert alert-warning" role="status" invisible="not course_pause_banner">
+                        <strong>This course has a pause.</strong> <field name="course_pause_banner" nolabel="1" class="d-inline"/>
+                        This schedule's lessons on the paused days stay removed until the pause ends.
+                    </div>
                     <group>
                         <field name="course_id"/><field name="schedule_type"/>
                         <div style="display:flex;align-items:center;gap:8px;padding:4px 0;" colspan="2">

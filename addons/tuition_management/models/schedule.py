@@ -552,20 +552,18 @@ class ClassSchedule(models.Model):
             'exclude_from_payroll': self.exclude_from_payroll,
         }
 
-    def _recurring_lesson_vals(self, date_from, date_to, paused=None):
-        """Values of the upcoming weekly lessons between two dates (inclusive),
-        leaving out the days the course is paused. ``paused`` overrides the
-        course's pauses, as (first day, last day) pairs."""
+    def _recurring_lesson_vals(self, date_from, date_to):
+        """Values of the upcoming weekly lessons between two dates (inclusive).
+        Those on days the course is paused are hidden until the pause ends."""
         self.ensure_one()
         now = fields.Datetime.now()
-        if paused is None:
-            paused = self.course_id._pause_ranges()
+        paused = self.course_id._pause_ranges()
         day_fields = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
         selected_days = [i for i, d in enumerate(day_fields) if self[d]]
         vals_list, current_date = [], date_from
         while current_date <= date_to:
             day, current_date = current_date, current_date + timedelta(days=1)
-            if day.weekday() not in selected_days or any(f <= day <= t for f, t in paused):
+            if day.weekday() not in selected_days:
                 continue
             utc_start = self._lesson_start_utc(day)
             # Skip slots whose start time has already passed (e.g. today's 9am
@@ -582,6 +580,7 @@ class ClassSchedule(models.Model):
                 # schedule is edited (tutor/time/days) and they are regenerated.
                 'is_rescheduled': False,
                 'rescheduled_from_id': False,
+                'active': not any(f <= day <= t for f, t in paused),
                 # Provider is NOT stored per-occurrence; resolved dynamically from course at runtime
             })
         return vals_list
@@ -593,21 +592,22 @@ class ClassSchedule(models.Model):
         for record in self:
             # Use a direct DB search (bypasses ORM cache) so that multiple calls within
             # the same transaction don't leave behind stale occurrence batches.
-            future_scheduled = Occ.search([
+            # Lessons hidden by a course pause are rebuilt too.
+            future_scheduled = Occ.with_context(active_test=False).search([
                 ('schedule_id', '=', record.id),
                 ('lesson_status', '=', 'scheduled'),
                 ('start_datetime', '>=', now),
             ])
+            was_hidden = any(not o.active for o in future_scheduled)
             future_scheduled.unlink()
             if record.schedule_type == 'one_time':
                 if not record.schedule_date:
                     continue
-                paused = record.course_id._pause_ranges()
-                if record.status == 'cancelled' and any(f <= record.schedule_date <= t for f, t in paused):
-                    # Its lesson was removed by the pause; don't bring it back
-                    # while the course is being cancelled.
-                    continue
                 vals = record._one_time_lesson_vals()
+                if was_hidden and any(f <= record.schedule_date <= t for f, t in record.course_id._pause_ranges()):
+                    # Its lesson is removed by the course's pause: keep it so.
+                    # (A new session on a paused day is refused instead.)
+                    vals['active'] = False
                 # Skip if a non-cancelled occurrence already exists for this datetime (dedup guard)
                 existing = Occ.search([
                     ('schedule_id', '=', record.id),
@@ -865,12 +865,13 @@ class ClassSchedule(models.Model):
                 record._generate_occurrences()
         if 'exclude_from_payroll' in vals:
             # Apply to lessons not yet picked up by a payroll run.
-            self.occurrence_ids.filtered(lambda o: not o.tutor_payment_line_id).sudo().write(
+            self.with_context(active_test=False).occurrence_ids.filtered(lambda o: not o.tutor_payment_line_id).sudo().write(
                 {'exclude_from_payroll': vals['exclude_from_payroll']})
         if 'tutor_id' in vals:
             now = fields.Datetime.now()
             for record in self:
-                future_unmarked = record.occurrence_ids.filtered(lambda o: o.start_datetime and o.start_datetime >= now and not o.attendance_marked)
+                # Lessons hidden by a course pause change tutor as well.
+                future_unmarked = record.with_context(active_test=False).occurrence_ids.filtered(lambda o: o.start_datetime and o.start_datetime >= now and not o.attendance_marked)
                 if future_unmarked:
                     future_unmarked.sudo().write({'tutor_id': vals['tutor_id']})
             for record in self:
@@ -915,7 +916,8 @@ class ClassSchedule(models.Model):
         for record in self:
             if record.course_id:
                 deletion_logs.append((record.course_id, record._build_schedule_deleted_log()))
-            all_occurrences = self.env['class.schedule.occurrence'].with_context(force_delete_lesson=True).sudo().search([
+            all_occurrences = self.env['class.schedule.occurrence'].with_context(
+                force_delete_lesson=True, active_test=False).sudo().search([
                 ('schedule_id', '=', record.id)
             ])
 

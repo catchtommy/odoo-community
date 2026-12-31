@@ -59,6 +59,7 @@ class TuitionClassStatusReport(models.Model):
                     )::integer AS billable_actual_classes
                 FROM class_schedule_occurrence occ
                 WHERE occ.start_datetime IS NOT NULL
+                  AND occ.active  -- not removed by a course pause
                 GROUP BY occ.start_datetime::date
             )
             """
@@ -126,6 +127,7 @@ class TuitionClassStatusWizard(models.TransientModel):
                 FROM class_schedule_occurrence o
                 WHERE o.start_datetime >= %s
                   AND o.start_datetime < %s
+                  AND o.active  -- not removed by a course pause
             )
             SELECT
                 {group_expr} AS report_date,
