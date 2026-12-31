@@ -21,7 +21,7 @@
              way portal_assignment_annotator.js already is just above —
              it's a self-contained script with no import/export statements,
              so it works fine outside Odoo's module system. -->
-        <xpath expr="//script[@src='/tuition_management/static/src/js/portal_assignment_annotator.js']" position="after">
+        <xpath expr="//script[contains(@src, '/tuition_management/static/src/js/portal_assignment_annotator.js')]" position="after">
             <script type="text/javascript" src="/shiningace_education_core/static/src/js/mathjax_loader.js"/>
         </xpath>
     </template>
