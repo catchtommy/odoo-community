@@ -84,8 +84,58 @@
                         <div class="d-flex align-items-center gap-2 mb-2">
                             <field name="view_lessons_in_my_tz" nolabel="1"/>
                             <label for="view_lessons_in_my_tz" class="mb-0"/>
+                            <span class="d-flex align-items-center gap-2 ms-4" invisible="not older_lesson_count">
+                                <field name="show_older_lessons" nolabel="1"/>
+                                <label for="show_older_lessons" class="mb-0"/>
+                                <span class="text-muted">
+                                    (<field name="older_lesson_count" nolabel="1" class="d-inline"/> older<span
+                                        invisible="not older_unmarked_lesson_count">, <field name="older_unmarked_lesson_count" nolabel="1" class="d-inline"/> still not marked</span>)
+                                </span>
+                            </span>
                         </div>
-                        <field name="occurrence_ids">
+                        <div class="alert alert-info mb-2" role="status"
+                             invisible="show_older_lessons or recent_occurrence_ids or not older_lesson_count">
+                            No recent or upcoming lessons. Turn on "Show older lessons" to see the past ones.
+                        </div>
+                        <!-- Two lists, one shown at a time. Keep their columns and buttons the same (checked by a test). -->
+                        <field name="recent_occurrence_ids" invisible="show_older_lessons">
+                            <list string="Lessons" create="false" delete="false" editable="bottom">
+                                <field name="is_demo" string="Demo" widget="boolean_toggle"/>
+                                <!-- Shown in the schedule's / demo's own timezone, or the viewer's when the toggle above is on -->
+                                <field name="lesson_time_display" string="Lesson Time" readonly="1"
+                                       column_invisible="parent.view_lessons_in_my_tz"/>
+                                <field name="lesson_time_user_display" string="Lesson Time (My Timezone)" readonly="1"
+                                       column_invisible="not parent.view_lessons_in_my_tz"/>
+                                <field name="tutor_id" string="Teacher"/>
+                                <field name="lesson_status" string="Status" readonly="1"/>
+                                <field name="payable_hours" readonly="1" optional="hide"/>
+                                <field name="tutor_rate_used" readonly="1" optional="hide"/>
+                                <field name="tutor_calculated_amount" readonly="1" optional="hide"/>
+                                <field name="tutor_payment_status" readonly="1" optional="hide"/>
+                                <field name="exclude_from_payroll" string="Excl. Payroll"
+                                       widget="confirm_boolean"
+                                       optional="show" groups="tuition_management.group_tuition_exclude_payroll_schedule,base.group_system"/>
+                                <field name="is_rescheduled" string="Rescheduled" readonly="1"/>
+                                <field name="attendance_marked" string="Attendance Marked"/>
+                                <button name="action_mark_attendance" type="object" string="Mark Attendance" class="btn-link" icon="fa-check-square-o"/>
+                                <button name="action_edit_lesson_time" type="object" string="Edit Time" class="btn-link" icon="fa-clock-o"
+                                        invisible="lesson_status not in ('scheduled', 'completed')"
+                                        groups="tuition_management.group_tuition_lesson_time_edit,base.group_system"/>
+                                <button name="action_cancel_lesson" type="object" string="Cancel Lesson" class="btn-link text-warning" icon="fa-ban" invisible="lesson_status == 'cancelled'"
+                                        groups="tuition_management.group_tuition_lesson_cancel,base.group_system"/>
+                                <button name="action_view_cancellation_details" type="object"
+                                        string="View Cancellation" icon="fa-info-circle"
+                                        class="btn-link text-danger"
+                                        invisible="lesson_status != 'cancelled'"/>
+                                <button name="action_revert_cancellation" type="object"
+                                        string="Revert Cancellation" icon="fa-undo"
+                                        class="btn-link"
+                                        invisible="lesson_status != 'cancelled'"
+                                        confirm="Revert this lesson's cancellation and set it back to Scheduled?"
+                                        groups="tuition_management.group_tuition_lesson_uncancel,base.group_system"/>
+                            </list>
+                        </field>
+                        <field name="occurrence_ids" invisible="not show_older_lessons">
                             <list string="Lessons" create="false" delete="false" editable="bottom">
                                 <field name="is_demo" string="Demo" widget="boolean_toggle"/>
                                 <!-- Shown in the schedule's / demo's own timezone, or the viewer's when the toggle above is on -->

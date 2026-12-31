@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
 from odoo import models, fields, api
 from odoo.exceptions import AccessError, UserError, ValidationError
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 import pytz
 from .user_permission import require_permission, user_has_permission
+
+# Lessons older than this many days are left out of the course's Lessons tab
+# until "Show older lessons" is switched on.
+RECENT_LESSON_DAYS = 2
 
 
 class CourseMaster(models.Model):
@@ -108,6 +112,15 @@ class CourseMaster(models.Model):
     assignment_ids = fields.One2many('course.assignment', 'course_id', string='Assignments')
     study_material_ids = fields.One2many('course.study.material', 'course_id', string='Study Materials')
     occurrence_ids = fields.One2many('class.schedule.occurrence', 'course_id', string='Schedule Occurrences')
+    # What the Lessons tab opens on: old lessons are left out so that the current
+    # one is at the top. "Show older lessons" switches to the full list above.
+    recent_occurrence_ids = fields.One2many(
+        'class.schedule.occurrence', 'course_id', string='Recent and Upcoming Lessons',
+        domain=lambda self: [('start_datetime', '>=', self._recent_lessons_from())],
+    )
+    show_older_lessons = fields.Boolean(string='Show older lessons', store=False, default=False)
+    older_lesson_count = fields.Integer(compute='_compute_older_lesson_counts')
+    older_unmarked_lesson_count = fields.Integer(compute='_compute_older_lesson_counts')
     # UI-only toggle above the Lessons table: switches the Lesson Time column
     # from the schedule's timezone to the viewing user's timezone.
     view_lessons_in_my_tz = fields.Boolean(string='View schedule in my timezone', store=False, default=False)
@@ -136,6 +149,26 @@ class CourseMaster(models.Model):
 
     student_count = fields.Integer(string='Total Students', compute='_compute_student_count')
     can_edit_course = fields.Boolean(string='Can Edit Course', compute='_compute_can_edit_course')
+
+    @api.model
+    def _recent_lessons_from(self):
+        """Start (UTC) of the day RECENT_LESSON_DAYS ago, in the user's timezone."""
+        tz = pytz.timezone(self.env.user.tz or 'UTC')
+        day = pytz.utc.localize(fields.Datetime.now()).astimezone(tz).date() - timedelta(days=RECENT_LESSON_DAYS)
+        start = tz.localize(datetime.combine(day, time.min))
+        return fields.Datetime.to_string(start.astimezone(pytz.utc).replace(tzinfo=None))
+
+    @api.depends_context('uid')
+    @api.depends('occurrence_ids.start_datetime', 'occurrence_ids.lesson_status', 'occurrence_ids.attendance_marked')
+    def _compute_older_lesson_counts(self):
+        Occurrence = self.env['class.schedule.occurrence']
+        older = [('course_id', 'in', self._origin.ids), ('start_datetime', '<', self._recent_lessons_from())]
+        unmarked = older + [('lesson_status', '=', 'scheduled'), ('attendance_marked', '=', False)]
+        counts = dict(Occurrence._read_group(older, ['course_id'], ['__count']))
+        unmarked_counts = dict(Occurrence._read_group(unmarked, ['course_id'], ['__count']))
+        for rec in self:
+            rec.older_lesson_count = counts.get(rec._origin, 0)
+            rec.older_unmarked_lesson_count = unmarked_counts.get(rec._origin, 0)
 
     @api.depends_context('uid')
     def _compute_can_edit_course(self):
