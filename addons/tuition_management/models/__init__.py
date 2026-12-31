@@ -7,3 +7,4 @@ from . import report_mixin, report_class_status, report_subject_wise, report_tut
 from . import hr_employee_ext
 from . import study_material
 from . import lesson_time_wizard
+from . import course_pause

@@ -253,8 +253,11 @@ class ClassSchedule(models.Model):
             now = fields.Datetime.now()
             check_end = min(self.end_date, today + timedelta(days=90))
             current = max(self.start_date, today)
+            # No lessons are generated on paused days, so the tutor may be booked
+            # elsewhere then.
+            paused = self.course_id._pause_ranges()
             while current <= check_end:
-                if current.weekday() in selected:
+                if current.weekday() in selected and not any(f <= current <= t for f, t in paused):
                     local_dt = tz.localize(datetime.combine(
                         current, time(self.schedule_hour, self.schedule_minute)))
                     utc_start = local_dt.astimezone(pytz.utc).replace(tzinfo=None)
@@ -524,6 +527,65 @@ class ClassSchedule(models.Model):
             and self.rescheduled_from_id
         )
 
+    def _lesson_start_utc(self, day):
+        """UTC start of this schedule's lesson on ``day`` (a date in the schedule's timezone)."""
+        self.ensure_one()
+        tz = pytz.timezone(self.timezone or 'UTC')
+        local_dt = tz.localize(datetime.combine(day, time(self.schedule_hour, self.schedule_minute)))
+        return local_dt.astimezone(pytz.utc).replace(tzinfo=None)
+
+    def _one_time_lesson_vals(self):
+        self.ensure_one()
+        utc_start = self._lesson_start_utc(self.schedule_date)
+        name = f"{self.course_id.name or 'Class'} - {self.schedule_date.strftime('%a %b %d, %Y')}"
+        is_reschedule = self._is_true_reschedule()
+        if is_reschedule:
+            name += ' (Rescheduled)'
+        return {
+            'schedule_id': self.id, 'course_id': self.course_id.id,
+            'tutor_id': self.tutor_id.id if self.tutor_id else False,
+            'name': name,
+            'start_datetime': utc_start,
+            'stop_datetime': utc_start + timedelta(minutes=self.schedule_duration or 60),
+            'is_rescheduled': is_reschedule,
+            'rescheduled_from_id': self.rescheduled_from_id.id if is_reschedule else False,
+            'exclude_from_payroll': self.exclude_from_payroll,
+        }
+
+    def _recurring_lesson_vals(self, date_from, date_to, paused=None):
+        """Values of the upcoming weekly lessons between two dates (inclusive),
+        leaving out the days the course is paused. ``paused`` overrides the
+        course's pauses, as (first day, last day) pairs."""
+        self.ensure_one()
+        now = fields.Datetime.now()
+        if paused is None:
+            paused = self.course_id._pause_ranges()
+        day_fields = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
+        selected_days = [i for i, d in enumerate(day_fields) if self[d]]
+        vals_list, current_date = [], date_from
+        while current_date <= date_to:
+            day, current_date = current_date, current_date + timedelta(days=1)
+            if day.weekday() not in selected_days or any(f <= day <= t for f, t in paused):
+                continue
+            utc_start = self._lesson_start_utc(day)
+            # Skip slots whose start time has already passed (e.g. today's 9am
+            # when the schedule is created at 11am) — first class is next week.
+            if utc_start <= now:
+                continue
+            vals_list.append({
+                'schedule_id': self.id, 'course_id': self.course_id.id,
+                'tutor_id': self.tutor_id.id if self.tutor_id else False,
+                'name': f"{self.course_id.name or 'Class'} - {day.strftime('%a %b %d, %Y')}",
+                'start_datetime': utc_start,
+                'stop_datetime': utc_start + timedelta(minutes=self.schedule_duration or 60),
+                # Regular lessons are never reschedules, even when the
+                # schedule is edited (tutor/time/days) and they are regenerated.
+                'is_rescheduled': False,
+                'rescheduled_from_id': False,
+                # Provider is NOT stored per-occurrence; resolved dynamically from course at runtime
+            })
+        return vals_list
+
     def _generate_occurrences(self):
         today = fields.Date.today()
         now = fields.Datetime.now()
@@ -540,39 +602,24 @@ class ClassSchedule(models.Model):
             if record.schedule_type == 'one_time':
                 if not record.schedule_date:
                     continue
-                effective_date = record.schedule_date
-                tz = pytz.timezone(record.timezone or 'UTC')
-                local_dt = tz.localize(fields.Datetime.to_datetime(effective_date).replace(
-                    hour=record.schedule_hour, minute=record.schedule_minute, second=0))
-                utc_start = local_dt.astimezone(pytz.utc).replace(tzinfo=None)
+                paused = record.course_id._pause_ranges()
+                if record.status == 'cancelled' and any(f <= record.schedule_date <= t for f, t in paused):
+                    # Its lesson was removed by the pause; don't bring it back
+                    # while the course is being cancelled.
+                    continue
+                vals = record._one_time_lesson_vals()
                 # Skip if a non-cancelled occurrence already exists for this datetime (dedup guard)
                 existing = Occ.search([
                     ('schedule_id', '=', record.id),
-                    ('start_datetime', '=', utc_start),
+                    ('start_datetime', '=', vals['start_datetime']),
                     ('lesson_status', '!=', 'cancelled'),
                 ], limit=1)
                 if existing:
                     continue
-                occ_name = f"{record.course_id.name or 'Class'} - {effective_date.strftime('%a %b %d, %Y')}"
-                is_reschedule = record._is_true_reschedule()
-                if is_reschedule:
-                    occ_name += ' (Rescheduled)'
-                Occ.create([{
-                    'schedule_id': record.id, 'course_id': record.course_id.id,
-                    'tutor_id': record.tutor_id.id if record.tutor_id else False,
-                    'name': occ_name,
-                    'start_datetime': utc_start,
-                    'stop_datetime': utc_start + timedelta(minutes=record.schedule_duration or 60),
-                    'is_rescheduled': is_reschedule,
-                    'rescheduled_from_id': record.rescheduled_from_id.id if is_reschedule else False,
-                    'exclude_from_payroll': record.exclude_from_payroll,
-                }])
+                Occ.create([vals])
                 continue
             if not record.start_date or not record.end_date:
                 continue
-            day_map = {'monday': 0, 'tuesday': 1, 'wednesday': 2, 'thursday': 3, 'friday': 4, 'saturday': 5, 'sunday': 6}
-            selected_days = [day_map[d] for d in day_map if getattr(record, d)]
-            tz = pytz.timezone(record.timezone or 'UTC')
             # Determine where to start generating: never before today, and skip today if
             # a non-cancelled occurrence already exists in today's UTC window (dedup guard via DB search).
             today_start_utc = datetime.combine(today, time(0, 0, 0))
@@ -584,29 +631,7 @@ class ClassSchedule(models.Model):
                 ('lesson_status', '!=', 'cancelled'),
             ], limit=1)
             generate_from = max(record.start_date, today + timedelta(days=1) if today_has_occurrence else today)
-            occurrences, current_date = [], generate_from
-            while current_date <= record.end_date:
-                if current_date.weekday() in selected_days:
-                    local_dt = tz.localize(fields.Datetime.to_datetime(current_date).replace(
-                        hour=record.schedule_hour, minute=record.schedule_minute, second=0))
-                    utc_start = local_dt.astimezone(pytz.utc).replace(tzinfo=None)
-                    # Skip slots whose start time has already passed (e.g. today's 9am
-                    # when the schedule is created at 11am) — first class is next week.
-                    if utc_start <= now:
-                        current_date += timedelta(days=1)
-                        continue
-                    occurrences.append({
-                        'schedule_id': record.id, 'course_id': record.course_id.id,
-                        'tutor_id': record.tutor_id.id if record.tutor_id else False,
-                        'name': f"{record.course_id.name or 'Class'} - {current_date.strftime('%a %b %d, %Y')}",
-                        'start_datetime': utc_start, 'stop_datetime': utc_start + timedelta(minutes=record.schedule_duration or 60),
-                        # Regular lessons are never reschedules, even when the
-                        # schedule is edited (tutor/time/days) and they are regenerated.
-                        'is_rescheduled': False,
-                        'rescheduled_from_id': False,
-                        # Provider is NOT stored per-occurrence; resolved dynamically from course at runtime
-                    })
-                current_date += timedelta(days=1)
+            occurrences = record._recurring_lesson_vals(generate_from, record.end_date)
             if occurrences:
                 Occ.create(occurrences)
 
