@@ -885,8 +885,8 @@
             <div class="alert alert-success" style="margin-bottom:16px;"><i class="fa fa-check-circle"/> <t t-esc="vc_success"/></div>
         </t>
 
-        <!-- VC: Next Session Card + Settings side-by-side -->
-        <div class="tm-grid-2" style="margin-bottom:20px;">
+        <!-- VC: Next Session Card (+ Settings side-by-side when tutors may change the provider) -->
+        <div t-att-class="'tm-grid-2' if provider_change_enabled else None" style="margin-bottom:20px;">
 
             <!-- Next Upcoming Session -->
             <div class="tm-card">
@@ -923,7 +923,7 @@
             </div>
 
             <!-- Virtual Classroom Settings — provider change -->
-            <div class="tm-card">
+            <div t-if="provider_change_enabled" class="tm-card">
                 <div class="tm-card-header">
                     <div class="tm-card-title"><i class="fa fa-cog"/> Virtual Classroom Settings</div>
                 </div>

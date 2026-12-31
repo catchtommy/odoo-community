@@ -9,7 +9,7 @@ import base64
 import json
 
 from ..services.file_compress import compress_upload
-from .portal_mixin import ANNOTATION_ENABLED, PortalMixin
+from .portal_mixin import ANNOTATION_ENABLED, TUTOR_PROVIDER_CHANGE_ENABLED, PortalMixin
 
 
 class TutorPortal(http.Controller, PortalMixin):
@@ -146,6 +146,7 @@ class TutorPortal(http.Controller, PortalMixin):
             'page_title': course.name,
             'user_tz': self._get_user_tz(),
             'vc_provider_labels': vc_provider_labels,
+            'provider_change_enabled': TUTOR_PROVIDER_CHANGE_ENABLED,
             'vc_error': kw.get('vc_error'),
             'vc_success': kw.get('vc_success'),
             'next_session_dt_str': next_session_dt_str,
@@ -164,6 +165,8 @@ class TutorPortal(http.Controller, PortalMixin):
         # Allow access if this tutor is the primary tutor OR in the supporting tutors set
         if not course.exists() or (course.tutor_id != tutor and tutor not in course.tutor_ids):
             return request.redirect('/my/tutor/courses')
+        if not TUTOR_PROVIDER_CHANGE_ENABLED:  # pages opened before it was hidden
+            return request.redirect(f'/my/tutor/courses/{course_id}')
         valid_providers = {'bbb', 'zoom', 'google_meet'}
         if provider not in valid_providers:
             return request.redirect(f'/my/tutor/courses/{course_id}?vc_error=Invalid+provider+selected')

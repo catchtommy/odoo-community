@@ -10,6 +10,13 @@ from odoo.http import request
 # preview pages and their buttons back.
 ANNOTATION_ENABLED = False
 
+# The "Virtual Classroom Settings" box on the tutor's course page is hidden:
+# saving it is refused, because changing a course needs the "Edit Courses"
+# permission. Staff change the provider on the course itself. Before setting
+# this to True, let tutors save the provider (and the Google Meet link, which
+# the save route ignores).
+TUTOR_PROVIDER_CHANGE_ENABLED = False
+
 # Most a user may send in one upload, all files together. The page checks it
 # too: MAX_TOTAL_MB in static/src/js/portal_multi_upload.js.
 UPLOAD_MAX_TOTAL_MB = 20

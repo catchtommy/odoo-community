@@ -160,3 +160,13 @@ class TestPortalPrivacy(HttpCase):
             self.authenticate(login, login)
             self._post('/my/profile/save', city='PP City')
             self.assertEqual(profile.partner_id.city, 'PP City')
+
+    def test_provider_box_is_hidden_from_tutors(self):
+        self.course.virtual_provider_default = 'bbb'
+        self.authenticate('pp_tutor', 'pp_tutor')
+        page = self.url_open('/my/tutor/courses/%s' % self.course.id).text
+        self.assertIn('Next Session', page)
+        self.assertNotIn('Virtual Classroom Settings', page)
+        self.assertNotIn('update-provider', page)
+        self._post('/my/tutor/courses/%s/update-provider' % self.course.id, provider='zoom')
+        self.assertEqual(self.course.virtual_provider_default, 'bbb')
