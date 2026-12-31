@@ -165,11 +165,13 @@
                 </div>
             </div>
             <div>
-                <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">File <span style="color:#dc2626;">*</span></label>
+                <label class="form-label" style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Files <span style="color:#dc2626;">*</span></label>
                 <input type="file" name="file" class="form-control form-control-sm" required="required"
+                       multiple="multiple" data-tm-multi-upload="1"
                        accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.epub,.jpg,.jpeg,.png,.webp"/>
                 <div style="font-size:11px;color:var(--tm-text-light);margin-top:2px;">
-                    PDF, Word, PowerPoint, Excel, text, EPUB or image. Max 25 MB.
+                    PDF, Word, PowerPoint, Excel, text, EPUB or image.
+                    You can add more than one file, up to 20 MB in total.
                 </div>
             </div>
             <div style="grid-column:1/-1;">
@@ -302,10 +304,10 @@
                             Current: <a t-attf-href="/my/study-materials/#{material.id}/download"><i class="fa fa-file-o"/> <t t-esc="material.file_name"/></a>
                             (<t t-esc="material.file_size_label()"/>)
                         </div>
-                        <input type="file" name="file" class="form-control form-control-sm"
+                        <input type="file" name="file" class="form-control form-control-sm" data-tm-multi-upload="1"
                                accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.epub,.jpg,.jpeg,.png,.webp"/>
                         <div style="font-size:11px;color:var(--tm-text-light);margin-top:2px;">
-                            Leave empty to keep the current file. Max 25 MB.
+                            Leave empty to keep the current file. Max 20 MB.
                         </div>
                     </div>
                     <div style="text-align:right;">

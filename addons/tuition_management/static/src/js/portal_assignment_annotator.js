@@ -5,6 +5,7 @@
     var PDFJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
     var PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     var JSPDF_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+    var EXPORT_QUALITY = 0.9;
 
     function loadScript(src) {
         return new Promise(function (resolve, reject) {
@@ -36,6 +37,7 @@
 
         this._activeTA   = null;   // currently open text-entry textarea
         this._activeHint = null;   // hint label below the textarea
+        this._commitText = null;   // draws the open text entry onto the page
 
         this.baseCanvas = document.getElementById('tm-base-canvas');
         this.annCanvas  = document.getElementById('tm-ann-canvas');
@@ -282,6 +284,7 @@
         function commit() {
             if (committed) return;
             committed = true;
+            if (self._commitText === commit) self._commitText = null;
             if (ta.parentNode)   ta.remove();
             if (hint.parentNode) hint.remove();
             self._activeTA   = null;
@@ -301,6 +304,8 @@
             });
         }
 
+        self._commitText = commit;
+
         ta.addEventListener('keydown', function (e) {
             // Ctrl+Enter or Cmd+Enter → commit
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -311,6 +316,7 @@
             // Escape → cancel
             if (e.key === 'Escape') {
                 committed = true;
+                if (self._commitText === commit) self._commitText = null;
                 if (ta.parentNode)   ta.remove();
                 if (hint.parentNode) hint.remove();
                 self._activeTA   = null;
@@ -336,6 +342,12 @@
         });
     };
 
+    // Text still being typed (no Ctrl+Enter yet) belongs to the page on screen:
+    // draw it before leaving the page or submitting, or it would be lost.
+    AnnotationViewer.prototype._finishText = function () {
+        if (this._commitText) this._commitText();
+    };
+
     /* ─── Tabs ────────────────────────────────────────────────── */
     AnnotationViewer.prototype._bindTabs = function () {
         var self = this;
@@ -354,29 +366,40 @@
                 e.preventDefault();
                 var submitBtn = form.querySelector('button[type="submit"]');
                 if (submitBtn) submitBtn.disabled = true;
-                var hidden = form.querySelector('.tm-annotated-image-data');
-                self._exportForSubmit().then(function (dataUrl) {
-                    if (hidden) hidden.value = dataUrl;
+                self._finishText();
+                self._exportForSubmit().catch(function (err) {
+                    console.error('[Annotator] PDF export failed, falling back to an image:', err);
+                    return self._exportMerged();
+                }).then(function (blob) {
+                    self._attachExport(form, blob);
                     form.dataset.tmExportDone = '1';
                     form.submit();
                 }).catch(function (err) {
-                    console.error('[Annotator] export failed, falling back to flat PNG:', err);
-                    if (hidden) hidden.value = self._exportMerged();
-                    form.dataset.tmExportDone = '1';
-                    form.submit();
+                    console.error('[Annotator] submit failed:', err);
+                    if (submitBtn) submitBtn.disabled = false;
+                    window.alert('Your annotated file could not be prepared, so nothing was submitted. Please try again.');
                 });
             });
         });
     };
 
+    // Sends the export as a real file upload. As a (base64) text field it would
+    // hit the server's 10 MB limit for form fields after a few scanned pages.
+    AnnotationViewer.prototype._attachExport = function (form, blob) {
+        var ext = blob.type === 'application/pdf' ? 'pdf' : 'jpg';
+        var transfer = new DataTransfer();
+        transfer.items.add(new File([blob], 'annotated.' + ext, { type: blob.type }));
+        form.querySelector('.tm-annotated-file').files = transfer.files;
+    };
+
     // Chooses the right export: a real multi-page PDF when the source was a PDF
     // (so a submitted PDF stays a PDF, with every page's annotations intact),
-    // otherwise a flat PNG for image sources.
+    // otherwise a flat JPEG for image sources. Resolves to a Blob.
     AnnotationViewer.prototype._exportForSubmit = function () {
         if (this.currentPdf) {
             return this._exportAsPdf();
         }
-        return Promise.resolve(this._exportMerged());
+        return this._exportMerged();
     };
 
     /* ─── Attachment loading ──────────────────────────────────── */
@@ -454,6 +477,7 @@
     // Snapshots the annotation layer of the page currently on screen so it
     // survives navigating to another page (canvases are resized/reused per page).
     AnnotationViewer.prototype._captureCurrentAnnotation = function () {
+        this._finishText();
         if (this.currentPdf && this.annCanvas.width > 0 && this.annCanvas.height > 0) {
             this.pageAnnotations[this.currentPage] = this.annCanvas.toDataURL('image/png');
         }
@@ -493,14 +517,20 @@
         merged.width  = this.baseCanvas.width;
         merged.height = this.baseCanvas.height;
         var ctx = merged.getContext('2d');
+        ctx.fillStyle = '#fff'; // transparent areas become white, not black
+        ctx.fillRect(0, 0, merged.width, merged.height);
         ctx.drawImage(this.baseCanvas, 0, 0);
         ctx.drawImage(this.annCanvas,  0, 0);
-        return merged.toDataURL('image/png');
+        return new Promise(function (resolve, reject) {
+            merged.toBlob(function (blob) {
+                if (blob) resolve(blob); else reject(new Error('Image export failed'));
+            }, 'image/jpeg', EXPORT_QUALITY);
+        });
     };
 
     // Renders every page of the source PDF (with each page's saved annotation
     // overlay, plus whatever is currently drawn on the page on screen) into a
-    // single multi-page PDF and returns it as a data URI.
+    // single multi-page PDF and resolves to it as a Blob.
     AnnotationViewer.prototype._exportAsPdf = function () {
         var self = this;
         self._captureCurrentAnnotation();
@@ -529,14 +559,15 @@
                         return page.render({ canvasContext: pageCtx, viewport: vp }).promise.then(function () {
                             var annDataUrl = self.pageAnnotations[pageNum];
                             var addToDoc = function () {
-                                var imgData = pageCanvas.toDataURL('image/png');
+                                // JPEG: a scanned page is several times smaller than as PNG
+                                var imgData = pageCanvas.toDataURL('image/jpeg', EXPORT_QUALITY);
                                 var orientation = vp.width > vp.height ? 'l' : 'p';
                                 if (!doc) {
                                     doc = new jsPDFCtor({ orientation: orientation, unit: 'px', format: [vp.width, vp.height] });
                                 } else {
                                     doc.addPage([vp.width, vp.height], orientation);
                                 }
-                                doc.addImage(imgData, 'PNG', 0, 0, vp.width, vp.height);
+                                doc.addImage(imgData, 'JPEG', 0, 0, vp.width, vp.height);
                             };
                             if (!annDataUrl) { addToDoc(); return; }
                             return new Promise(function (resolve) {
@@ -552,7 +583,7 @@
                     });
                 });
             }, Promise.resolve()).then(function () {
-                return doc.output('datauristring');
+                return doc.output('blob');
             });
         });
     };

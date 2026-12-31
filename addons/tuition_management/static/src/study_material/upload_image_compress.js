@@ -38,8 +38,11 @@ async function shrinkImage(file) {
         return file;
     }
     const name = file.name.replace(/\.(png|webp|jpe?g)$/i, "") + ".jpg";
-    return new File([blob], name, { type: "image/jpeg", lastModified: Date.now() });
+    return new File([blob], name, { type: "image/jpeg", lastModified: file.lastModified });
 }
+
+// Lets the portal shrink photos when they are chosen (portal_multi_upload.js).
+window.tmShrinkImage = shrinkImage;
 
 document.addEventListener(
     "submit",
@@ -52,6 +55,8 @@ document.addEventListener(
             return; // second pass: let it submit
         }
         const inputs = [...form.querySelectorAll('input[type="file"]')].filter((input) =>
+            // these were already shrunk when the files were chosen
+            !input.matches("[data-tm-multi-upload], [data-tm-shrunk]") &&
             [...input.files].some((file) => IMAGE_TYPES.includes(file.type))
         );
         if (!inputs.length) {

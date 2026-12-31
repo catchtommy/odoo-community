@@ -5,10 +5,9 @@ from datetime import timedelta, datetime, date
 from calendar import monthrange
 import base64
 import json
-import re
 
 from ..services.file_compress import compress_upload
-from .portal_mixin import PortalMixin
+from .portal_mixin import ANNOTATION_ENABLED, PortalMixin
 
 
 class StudentPortal(http.Controller, PortalMixin):
@@ -382,6 +381,8 @@ class StudentPortal(http.Controller, PortalMixin):
             'page_name': 'assignment_detail',
             'csrf_token': request.csrf_token(),
             'annotatable_atts': annotatable_atts,
+            'annotation_enabled': ANNOTATION_ENABLED,
+            'upload_error': self._upload_error_message(),
         })
 
     # ──────────────────────────────────────────────
@@ -411,6 +412,8 @@ class StudentPortal(http.Controller, PortalMixin):
     @http.route(['/my/assignments/<int:assignment_id>/annotate/<int:attachment_id>'],
                 type='http', auth='user', website=True)
     def portal_annotate_assignment(self, assignment_id, attachment_id, **kw):
+        if not ANNOTATION_ENABLED:  # old links and bookmarks
+            return request.redirect('/my/assignments/%d' % assignment_id)
         student = self._get_student()
         if not student:
             return request.redirect('/my/assignments')
@@ -451,6 +454,25 @@ class StudentPortal(http.Controller, PortalMixin):
             'already_submitted': already_submitted,
         })
 
+    _ANNOTATED_MIMETYPES = ('application/pdf', 'image/jpeg', 'image/png')
+
+    def _annotated_upload(self, kw):
+        """Return (bytes, mimetype) of the annotator's export, or (None, None)."""
+        upload = kw.get('annotated_file')
+        if upload and getattr(upload, 'filename', None):
+            data, mimetype = upload.read(), upload.mimetype
+        else:
+            # Pages still running the previous script send a base64 data URI.
+            header, _sep, b64data = (kw.get('annotated_image') or '').partition(',')
+            mimetype = header.removeprefix('data:').split(';')[0]
+            try:
+                data = base64.b64decode(b64data)
+            except ValueError:
+                data = None
+        if data and mimetype in self._ANNOTATED_MIMETYPES:
+            return data, mimetype
+        return None, None
+
     @http.route(['/my/assignments/<int:assignment_id>/submit'], type='http', auth='user',
                 website=True, methods=['POST'], csrf=True)
     def portal_assignment_submit(self, assignment_id, **kw):
@@ -483,11 +505,20 @@ class StudentPortal(http.Controller, PortalMixin):
             candidate = request.env['ir.attachment'].sudo().browse(int(source_attachment_id))
             if candidate.exists() and candidate in assignment.attachment_ids:
                 resource = candidate
-                vals['submitted_resource_ids'] = [(4, resource.id)]
 
-        uploaded_file = kw.get('submission_file')
+        upload_error = self._get_uploads('submission_file', 'annotated_file')[1]
+        if upload_error:
+            return request.redirect(f'/my/assignments/{assignment_id}?upload_error={upload_error}')
+        uploaded_files = self._get_uploads('submission_file')[0]
+        annotated, mimetype = self._annotated_upload(kw)
+        if not uploaded_files and not annotated and not vals['notes'].strip():
+            # Otherwise the tutor is told "submitted" with nothing to open.
+            return request.redirect(f'/my/assignments/{assignment_id}?submit_empty=1')
+        if resource and annotated:
+            vals['submitted_resource_ids'] = [(4, resource.id)]
+
         attachment_ids = []
-        if uploaded_file and uploaded_file.filename:
+        for uploaded_file in uploaded_files:
             attachment = request.env['ir.attachment'].sudo().create({
                 'name': uploaded_file.filename,
                 'datas': base64.b64encode(compress_upload(uploaded_file.filename, uploaded_file.read())),
@@ -495,30 +526,18 @@ class StudentPortal(http.Controller, PortalMixin):
                 'type': 'binary',
             })
             attachment_ids.append(attachment.id)
-        annotated_image = kw.get('annotated_image', '')
-        if annotated_image and annotated_image.startswith('data:'):
-            header, b64data = annotated_image.split(',', 1)
-            m = re.match(r'data:(application/pdf|image/(\w+))', header)
-            if m:
-                is_pdf = m.group(1) == 'application/pdf'
-                ext = 'pdf' if is_pdf else m.group(2)
-                if resource:
-                    base_name = resource.name.rsplit('.', 1)[0] if resource.name else resource.name
-                    ann_name = '%s.%s' % (base_name, ext)
-                else:
-                    ann_name = '%s.%s' % (assignment.name, ext)
-                ann_vals = {
-                    'name': ann_name,
-                    'datas': b64data.encode('ascii'),
-                    'res_model': 'assignment.submission',
-                    'type': 'binary',
-                }
-                if is_pdf:
-                    ann_vals['mimetype'] = 'application/pdf'
-                    ann_vals['datas'] = base64.b64encode(
-                        compress_upload(ann_name, base64.b64decode(b64data)))
-                ann_att = request.env['ir.attachment'].sudo().create(ann_vals)
-                attachment_ids.append(ann_att.id)
+        if annotated:
+            ext = 'pdf' if mimetype == 'application/pdf' else mimetype.split('/')[1].replace('jpeg', 'jpg')
+            base_name = (resource.name or '').rsplit('.', 1)[0] or assignment.name
+            ann_name = '%s.%s' % (base_name, ext)
+            ann_att = request.env['ir.attachment'].sudo().create({
+                'name': ann_name,
+                'raw': compress_upload(ann_name, annotated),
+                'mimetype': mimetype,
+                'res_model': 'assignment.submission',
+                'type': 'binary',
+            })
+            attachment_ids.append(ann_att.id)
 
         if submission:
             submission.sudo().write(vals)
@@ -528,6 +547,10 @@ class StudentPortal(http.Controller, PortalMixin):
             if attachment_ids:
                 vals['attachment_ids'] = [(6, 0, attachment_ids)]
             submission = request.env['assignment.submission'].sudo().create(vals)
+        if attachment_ids:
+            # Without this link only the student (creator) and admins may open
+            # the file in the backend.
+            request.env['ir.attachment'].sudo().browse(attachment_ids).write({'res_id': submission.id})
         # Move assignment to pending_review when student submits
         assignment.sudo().write({'status': 'pending_review'})
         return request.redirect(f'/my/assignments/{assignment_id}?submitted=1')

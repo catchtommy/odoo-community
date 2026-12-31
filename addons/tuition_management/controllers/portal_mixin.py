@@ -3,9 +3,45 @@ import pytz
 from datetime import datetime, timedelta
 from odoo.http import request
 
+# Annotating assignment files in the browser is switched off for now, for
+# students and tutors: every annotated submission stores another full copy of
+# the file. Files open directly in the browser or are downloaded, and students
+# upload their completed work instead. Set to True to bring the annotate and
+# preview pages and their buttons back.
+ANNOTATION_ENABLED = False
+
+# Most a user may send in one upload, all files together. The page checks it
+# too: MAX_TOTAL_MB in static/src/js/portal_multi_upload.js.
+UPLOAD_MAX_TOTAL_MB = 20
+UPLOAD_ERRORS = {
+    'too_large': 'Your files are larger than %s MB in total, so nothing was saved. '
+                 'Please remove or reduce some files and try again.' % UPLOAD_MAX_TOTAL_MB,
+    'empty_file': 'One of your files is empty (0 KB), so nothing was saved. '
+                  'Please check the file and try again.',
+}
+
 
 class PortalMixin:
     """Shared helper methods for all portal controllers."""
+
+    def _get_uploads(self, *fields):
+        """Return (files, error) for all files sent in ``fields``. ``error`` is
+        '', or the UPLOAD_ERRORS key saying why none of them may be saved."""
+        files = [f for field in fields
+                 for f in request.httprequest.files.getlist(field) if f.filename]
+        sizes = []
+        for file in files:
+            sizes.append(file.seek(0, 2))
+            file.seek(0)
+        if sum(sizes) > UPLOAD_MAX_TOTAL_MB * 1024 * 1024:
+            return files, 'too_large'
+        if not all(sizes):
+            return files, 'empty_file'
+        return files, ''
+
+    def _upload_error_message(self):
+        """Message for the ?upload_error=<key> a refused upload redirects with."""
+        return UPLOAD_ERRORS.get(request.params.get('upload_error'), '')
 
     def _get_student(self):
         return request.env['student.profile'].sudo().search(

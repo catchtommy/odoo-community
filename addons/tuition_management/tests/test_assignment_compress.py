@@ -84,10 +84,94 @@ class TestAssignmentCompress(HttpCase):
         self._assert_compressed(self._submission().attachment_ids)
 
     def test_student_annotated_pdf(self):
-        # Sent as a base64 form field, which Odoo limits to 10 MB
-        # (max_form_memory_size), i.e. a PDF of about 7.5 MB.
+        self._post('ac_student', '/my/assignments/%s/submit' % self.assignment.id,
+                   files=[('annotated_file', ('annotated.pdf', self.scan, 'application/pdf'))])
+        self._assert_compressed(self._submission().attachment_ids)
+
+    def test_student_annotated_pdf_over_form_field_limit(self):
+        # Sent as a file, so Odoo's 10 MB limit for form fields
+        # (max_form_memory_size) must not apply.
+        big = self.scan + b'\n%' + b'x' * (14 * 1024 * 1024 - len(self.scan))
+        self._post('ac_student', '/my/assignments/%s/submit' % self.assignment.id,
+                   files=[('annotated_file', ('annotated.pdf', big, 'application/pdf'))])
+        self.assertEqual(len(self._submission().attachment_ids), 1)
+
+    def test_student_annotated_file_counts_towards_the_limit(self):
+        half = b'%PDF' + b'x' * (11 * 1024 * 1024)
+        self._post('ac_student', '/my/assignments/%s/submit' % self.assignment.id, files=[
+            ('submission_file', ('a.pdf', half, 'application/pdf')),
+            ('annotated_file', ('annotated.pdf', half, 'application/pdf'))])
+        self.assertFalse(self._submission())
+
+    def test_student_annotated_image_named_after_source(self):
+        buf = io.BytesIO()
+        Image.new('RGB', (40, 40), 'white').save(buf, 'JPEG')
+        source = self.env['ir.attachment'].create({'name': 'sheet.png', 'raw': b'x'})
+        self.assignment.attachment_ids = source
+        self._post('ac_student', '/my/assignments/%s/submit' % self.assignment.id,
+                   {'source_attachment_id': source.id},
+                   [('annotated_file', ('annotated.jpg', buf.getvalue(), 'image/jpeg'))])
+        attachment = self._submission().attachment_ids
+        self.assertEqual((attachment.name, attachment.mimetype), ('sheet.jpg', 'image/jpeg'))
+        self.assertEqual(self._submission().submitted_resource_ids, source)
+
+    def test_student_annotated_other_type_is_ignored(self):
+        self._post('ac_student', '/my/assignments/%s/submit' % self.assignment.id,
+                   files=[('annotated_file', ('x.html', b'<b>x</b>', 'text/html'))])
+        self.assertFalse(self._submission().attachment_ids)
+
+    def test_student_annotated_pdf_from_previous_script(self):
+        # Pages opened before the update send a base64 form field.
         scan = self._scan_pdf(85)
-        self.assertLess(len(scan), 7 * 1024 * 1024)
         self._post('ac_student', '/my/assignments/%s/submit' % self.assignment.id, {
             'annotated_image': 'data:application/pdf;base64,' + base64.b64encode(scan).decode()})
         self._assert_compressed(self._submission().attachment_ids, scan)
+
+    def test_annotation_switched_off(self):
+        """Students view / download the tutor's file, then upload their own."""
+        source = self.env['ir.attachment'].create({
+            'name': 'sheet.pdf', 'raw': self.scan, 'mimetype': 'application/pdf'})
+        self.assignment.attachment_ids = source
+        self.authenticate('ac_student', 'ac_student')
+        page_url = '/my/assignments/%s' % self.assignment.id
+        annotate_url = '%s/annotate/%s' % (page_url, source.id)
+        page = self.url_open(page_url).text
+        self.assertNotIn('/annotate/', page)
+        self.assertIn('name="submission_file"', page)
+
+        view_url = '/web/content/%s?access_token=%s' % (source.id, source.access_token)
+        self.assertIn('href="%s"' % view_url, page)
+        view = self.url_open(view_url)
+        self.assertEqual(view.content, self.scan)
+        self.assertTrue(view.headers['Content-Disposition'].startswith('inline'))
+        download = self.url_open(view_url + '&download=true')
+        self.assertTrue(download.headers['Content-Disposition'].startswith('attachment'))
+
+        old_link = self.url_open(annotate_url, allow_redirects=False)
+        self.assertEqual(old_link.status_code, 303)
+        self.assertTrue(old_link.headers['Location'].endswith(page_url))
+
+    def test_annotation_switched_off_for_tutor(self):
+        """Tutors open their own files and the student's directly."""
+        Attachment = self.env['ir.attachment']
+        source, answer = Attachment.create([
+            {'name': name, 'raw': self.scan, 'mimetype': 'application/pdf'}
+            for name in ('sheet.pdf', 'answer.pdf')])
+        self.assignment.attachment_ids = source
+        self.env['assignment.submission'].create({
+            'assignment_id': self.assignment.id, 'student_id': self.student.id,
+            'status': 'submitted', 'attachment_ids': [(6, 0, answer.ids)]})
+        self.authenticate('ac_tutor', 'ac_tutor')
+        page_url = '/my/tutor/assignment/%s' % self.assignment.id
+        page = self.url_open(page_url).text
+        self.assertNotIn('/preview/', page)
+        for attachment in (source, answer):
+            view_url = '/web/content/%s?access_token=%s' % (attachment.id, attachment.access_token)
+            self.assertIn('href="%s"' % view_url, page)
+            view = self.url_open(view_url)
+            self.assertEqual(view.content, self.scan)
+            self.assertTrue(view.headers['Content-Disposition'].startswith('inline'))
+
+        old_link = self.url_open('%s/preview/%s' % (page_url, source.id), allow_redirects=False)
+        self.assertEqual(old_link.status_code, 303)
+        self.assertTrue(old_link.headers['Location'].endswith(page_url))

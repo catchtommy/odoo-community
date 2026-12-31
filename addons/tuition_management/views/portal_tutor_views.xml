@@ -1382,6 +1382,7 @@
 <template id="portal_tutor_assignment_detail" name="Tutor: Assignment Detail">
     <t t-call="tuition_management.portal_sidebar_layout">
         <div class="tm-page" style="padding-top:8px;">
+            <t t-call="tuition_management.upload_error_banner"/>
 
             <!-- Page header -->
             <div class="tm-page-header" style="flex-direction:column;align-items:flex-start;">
@@ -1489,16 +1490,20 @@
                                     <t t-foreach="assignment.attachment_ids" t-as="att">
                                         <div style="display:flex; align-items:center; gap:6px; padding:8px 10px; background:#f8f9fa; border:1px solid #e8eaed; border-radius:7px; margin-bottom:6px;">
                                             <i class="fa fa-file-o" style="color:#888;"/>
-                                            <span style="flex:1; font-size:12px; color:#333;" t-out="att.name"/>
+                                            <span style="flex:1; min-width:0; overflow-wrap:anywhere; font-size:12px; color:#333;" t-out="att.name"/>
                                             <t t-if="att in annotatable_atts">
-                                                <a t-attf-href="/my/tutor/assignment/#{assignment.id}/preview/#{att.id}"
+                                                <a t-if="not annotation_enabled" t-attf-href="/web/content/#{att.id}?access_token=#{att.access_token}"
+                                                   target="_blank" rel="noopener" style="font-size:11px; color:#4a6cf7; text-decoration:none; display:inline-flex; align-items:center; gap:3px; padding:3px 8px; border:1px solid #4a6cf7; border-radius:5px;">
+                                                    <i class="fa fa-eye"/> View
+                                                </a>
+                                                <a t-else="" t-attf-href="/my/tutor/assignment/#{assignment.id}/preview/#{att.id}"
                                                    style="font-size:11px; color:#4a6cf7; text-decoration:none; display:inline-flex; align-items:center; gap:3px; padding:3px 8px; border:1px solid #4a6cf7; border-radius:5px;">
                                                     <i class="fa fa-eye"/> Preview
                                                 </a>
                                             </t>
                                             <a t-attf-href="/web/content/#{att.id}?access_token=#{att.access_token}&amp;download=true"
-                                               style="font-size:11px; color:#888; text-decoration:none; display:inline-flex; align-items:center; gap:3px;">
-                                                <i class="fa fa-download"/>
+                                               style="font-size:11px; color:#4a6cf7; text-decoration:none; display:inline-flex; align-items:center; gap:3px; padding:3px 8px; border:1px solid #4a6cf7; border-radius:5px; white-space:nowrap;">
+                                                <i class="fa fa-download"/> Download
                                             </a>
                                         </div>
                                     </t>
@@ -1601,10 +1606,10 @@
                                          ondragleave="this.style.borderColor='#d0d7de';"
                                          ondrop="asgnEditHandleDrop(event)">
                                         <div style="font-size:20px; color:#aaa; margin-bottom:2px;">&#8679;</div>
-                                        <div style="font-size:12px; color:#888;">Drag and drop or click to upload</div>
+                                        <div style="font-size:12px; color:#888;">Drag and drop or click to upload one or more files (up to 20 MB in total)</div>
                                         <input type="file" id="asgn_edit_file_input" name="attachment"
                                                style="position:absolute;width:1px;height:1px;padding:0;margin:0;overflow:hidden;clip:rect(0,0,0,0);border:0;"
-                                               multiple="multiple" onchange="asgnEditHandleFiles(this.files)"/>
+                                               multiple="multiple" data-tm-shrunk="1" onchange="asgnEditHandleFiles(this.files)"/>
                                     </div>
                                 </div>
 
@@ -1666,8 +1671,11 @@
                             // ── Edit file drop ──────────────────────────────
                             var _editFiles = [];
                             function asgnEditHandleFiles(fileList) {
-                                Array.from(fileList).forEach(function(f) { _editFiles.push(f); });
-                                asgnEditRenderFileList();
+                                // photos are shrunk here, so the total is what is really sent
+                                tmUploads.prepare(Array.from(fileList)).then(function(ready) {
+                                    ready.forEach(function(f) { _editFiles.push(f); });
+                                    asgnEditRenderFileList();
+                                });
                             }
                             function asgnEditHandleDrop(e) {
                                 e.preventDefault();
@@ -1688,7 +1696,7 @@
                                     var item = document.createElement('div');
                                     item.style.cssText = 'background:#f8f9fa;border:1px solid #e8eaed;border-radius:8px;padding:6px 10px;font-size:12px;color:#555;display:flex;align-items:center;justify-content:space-between;gap:8px;';
                                     var label = document.createElement('span');
-                                    label.innerHTML = '<i class="fa fa-paperclip" style="color:#4a6cf7;margin-right:6px;"/>' + f.name;
+                                    label.textContent = f.name;
                                     item.appendChild(label);
                                     var removeBtn = document.createElement('button');
                                     removeBtn.type = 'button';
@@ -1700,6 +1708,7 @@
                                     grid.appendChild(item);
                                 });
                                 list.appendChild(grid);
+                                tmUploads.renderTotal(list, _editFiles);
                             }
 
                             // ── Edit submit ──────────────────────────────────
@@ -1721,13 +1730,16 @@
                                     return;
                                 }
 
+                                var uploadProblem = tmUploads.problem(_editFiles);
+                                if (uploadProblem) { alert(uploadProblem); return; }
+
                                 _asgnEditSubmitting = true;
                                 document.querySelectorAll('#asgn-edit-form button').forEach(function(b) { b.disabled = true; });
 
                                 if (editor) hidden.value = editor.innerHTML;
 
                                 // Sync accumulated files (click + drag-and-drop) into the file input
-                                if (_editFiles.length > 0) {
+                                {
                                     try {
                                         var dt = new DataTransfer();
                                         _editFiles.forEach(function(f) { dt.items.add(f); });
@@ -1735,8 +1747,7 @@
                                     } catch(e) { /* DataTransfer not supported — input already has last selection */ }
                                 }
 
-                                // requestSubmit() fires the submit event, so photos are shrunk first
-                                // (upload_image_compress.js); plain submit() would skip that.
+                                // requestSubmit() fires the submit event; plain submit() would not.
                                 var form = document.getElementById('asgn-edit-form');
                                 if (form.requestSubmit) { form.requestSubmit(); } else { form.submit(); }
                             }
@@ -1806,19 +1817,29 @@
                                             <t t-foreach="sub.attachment_ids" t-as="att">
                                                 <div style="display:flex; align-items:center; gap:6px; padding:8px 10px; background:#f8f9fa; border:1px solid #e8eaed; border-radius:7px; margin-bottom:6px;">
                                                     <i class="fa fa-file-o" style="color:#888;"/>
-                                                    <span style="flex:1; font-size:12px; color:#333;" t-out="att.name"/>
+                                                    <span style="flex:1; min-width:0; overflow-wrap:anywhere; font-size:12px; color:#333;" t-out="att.name"/>
                                                     <t t-if="att in annotatable_atts">
-                                                        <a t-attf-href="/my/tutor/assignment/#{assignment.id}/preview/#{att.id}"
+                                                        <a t-if="not annotation_enabled" t-attf-href="/web/content/#{att.id}?access_token=#{att.access_token}"
+                                                           target="_blank" rel="noopener" style="font-size:11px; color:#4a6cf7; text-decoration:none; display:inline-flex; align-items:center; gap:3px; padding:3px 8px; border:1px solid #4a6cf7; border-radius:5px;">
+                                                            <i class="fa fa-eye"/> View
+                                                        </a>
+                                                        <a t-else="" t-attf-href="/my/tutor/assignment/#{assignment.id}/preview/#{att.id}"
                                                            style="font-size:11px; color:#4a6cf7; text-decoration:none; display:inline-flex; align-items:center; gap:3px; padding:3px 8px; border:1px solid #4a6cf7; border-radius:5px;">
                                                             <i class="fa fa-eye"/> Preview
                                                         </a>
                                                     </t>
                                                     <a t-attf-href="/web/content/#{att.id}?access_token=#{att.access_token}&amp;download=true"
-                                                       style="font-size:11px; color:#888; text-decoration:none; display:inline-flex; align-items:center; gap:3px;">
-                                                        <i class="fa fa-download"/>
+                                                       style="font-size:11px; color:#4a6cf7; text-decoration:none; display:inline-flex; align-items:center; gap:3px; padding:3px 8px; border:1px solid #4a6cf7; border-radius:5px; white-space:nowrap;">
+                                                        <i class="fa fa-download"/> Download
                                                     </a>
                                                 </div>
                                             </t>
+                                        </div>
+                                    </t>
+
+                                    <t t-else="">
+                                        <div style="margin-bottom:12px; font-size:12px; color:#b45309;">
+                                            <i class="fa fa-exclamation-triangle"/> No file attached by the student.
                                         </div>
                                     </t>
 
@@ -2009,6 +2030,7 @@
 <template id="portal_tutor_assignment_new" name="Tutor: New Assignment">
     <t t-call="tuition_management.portal_sidebar_layout">
         <t t-set="page_name">tutor_course_detail</t>
+        <t t-call="tuition_management.upload_error_banner"/>
 
         <div class="tm-page-header">
             <a t-attf-href="/my/tutor/courses/#{course.id}/assignments" class="tm-btn tm-btn-outline tm-btn-sm tm-back-link"><i class="fa fa-arrow-left"/> Back</a>
@@ -2078,10 +2100,10 @@
                              ondragleave="this.style.borderColor='#d0d7de';"
                              ondrop="asgnHandleDrop(event)">
                             <div style="font-size:20px; color:#aaa; margin-bottom:2px;">&#8679;</div>
-                            <div style="font-size:12px; color:#888;">Drag and drop or click to upload</div>
+                            <div style="font-size:12px; color:#888;">Drag and drop or click to upload one or more files (up to 20 MB in total)</div>
                             <input type="file" id="asgn_file_input" name="attachment"
                                    style="position:absolute;width:1px;height:1px;padding:0;margin:0;overflow:hidden;clip:rect(0,0,0,0);border:0;"
-                                   multiple="multiple" onchange="asgnHandleFiles(this.files)"/>
+                                   multiple="multiple" data-tm-shrunk="1" onchange="asgnHandleFiles(this.files)"/>
                         </div>
                     </div>
 
@@ -2118,8 +2140,11 @@
 
                     var _asgnFiles = [];
                     function asgnHandleFiles(fileList) {
-                        Array.from(fileList).forEach(function(f) { _asgnFiles.push(f); });
-                        asgnRenderFileList();
+                        // photos are shrunk here, so the total is what is really sent
+                        tmUploads.prepare(Array.from(fileList)).then(function(ready) {
+                            ready.forEach(function(f) { _asgnFiles.push(f); });
+                            asgnRenderFileList();
+                        });
                     }
                     function asgnRemoveFile(idx) {
                         _asgnFiles.splice(idx, 1);
@@ -2132,7 +2157,7 @@
                             var item = document.createElement('div');
                             item.style.cssText = 'display:inline-flex;align-items:center;gap:6px;background:#f8f9fa;border:1px solid #e8eaed;border-radius:6px;padding:4px 10px;font-size:12px;color:#555;margin-right:6px;margin-bottom:4px;';
                             var label = document.createElement('span');
-                            label.innerHTML = '<i class="fa fa-paperclip" style="color:#4a6cf7;"/>' + f.name;
+                            label.textContent = f.name;
                             item.appendChild(label);
                             var removeBtn = document.createElement('button');
                             removeBtn.type = 'button';
@@ -2143,6 +2168,7 @@
                             item.appendChild(removeBtn);
                             list.appendChild(item);
                         });
+                        tmUploads.renderTotal(list, _asgnFiles);
                     }
                     function asgnHandleDrop(e) {
                         e.preventDefault();
@@ -2163,6 +2189,9 @@
                         if (!typeVal) { alert('Assignment Type is required.'); return; }
                         if (!descVal) { alert('Description / Instructions is required.'); editor && editor.focus(); return; }
 
+                        var uploadProblem = tmUploads.problem(_asgnFiles);
+                        if (uploadProblem) { alert(uploadProblem); return; }
+
                         _asgnSubmitting = true;
                         document.querySelectorAll('#asgn-create-form button').forEach(function(b) { b.disabled = true; });
 
@@ -2171,7 +2200,7 @@
 
                         // Sync accumulated files (click + drag-and-drop) into the file input
                         // so the native multipart POST carries all of them.
-                        if (_asgnFiles.length > 0) {
+                        {
                             try {
                                 var dt = new DataTransfer();
                                 _asgnFiles.forEach(function(f) { dt.items.add(f); });
@@ -2179,8 +2208,7 @@
                             } catch(e) { /* DataTransfer not supported — input already has last selection */ }
                         }
 
-                        // requestSubmit() fires the submit event, so photos are shrunk first
-                        // (upload_image_compress.js); plain submit() would skip that.
+                        // requestSubmit() fires the submit event; plain submit() would not.
                         var form = document.getElementById('asgn-create-form');
                         if (form.requestSubmit) { form.requestSubmit(); } else { form.submit(); }
                     }

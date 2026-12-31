@@ -14,7 +14,7 @@ from odoo import http
 from odoo.exceptions import AccessError, ValidationError
 from odoo.http import request
 
-from .portal_mixin import PortalMixin
+from .portal_mixin import UPLOAD_ERRORS, PortalMixin
 
 _logger = logging.getLogger(__name__)
 
@@ -151,14 +151,28 @@ class StudyMaterialPortal(http.Controller, PortalMixin):
             return self._redirect_with_msg(back, 'Please choose one of your active courses.', error=True)
 
         vals = self._clean_vals(kw)
-        uploaded_file = kw.get('file')
-        if not uploaded_file or not getattr(uploaded_file, 'filename', None):
+        uploaded_files, upload_error = self._get_uploads('file')
+        if upload_error:
+            return self._redirect_with_msg(back, UPLOAD_ERRORS[upload_error], error=True)
+        if not uploaded_files:
             return self._redirect_with_msg(back, 'Please choose a file to upload.', error=True)
         Material = request.env['course.study.material'].sudo()
-        try:
-            filename, data = Material._encode_upload(uploaded_file)
-            vals.update({
-                'name': vals['name'] or filename.rsplit('.', 1)[0],
+        title = vals['name']
+        vals_list = []
+        # One material per file. All or nothing: a file that isn't accepted
+        # leaves none of the others behind.
+        for uploaded_file in uploaded_files:
+            try:
+                filename, data = Material._encode_upload(uploaded_file)
+            except ValidationError as e:
+                return self._redirect_with_msg(
+                    back, 'Nothing was uploaded. "%s": %s' % (uploaded_file.filename, e.args[0]), error=True)
+            name = filename.rsplit('.', 1)[0]
+            if title:
+                name = title if len(uploaded_files) == 1 else '%s - %s' % (title, name)
+            vals_list.append({
+                **vals,
+                'name': name,
                 'course_id': enrollment.course_id.id,
                 'student_id': enrollment.student_id.id,
                 'file': data,
@@ -166,10 +180,14 @@ class StudyMaterialPortal(http.Controller, PortalMixin):
                 'uploaded_by_id': request.env.user.id,
                 'uploaded_by_role': role,
             })
-            Material.create(vals)
+        try:
+            with request.env.cr.savepoint():
+                Material.create(vals_list)
         except ValidationError as e:
             return self._redirect_with_msg(back, str(e.args[0] if e.args else e), error=True)
-        return self._redirect_with_msg(back, '"%s" uploaded.' % vals['name'])
+        if len(vals_list) == 1:
+            return self._redirect_with_msg(back, '"%s" uploaded.' % vals_list[0]['name'])
+        return self._redirect_with_msg(back, '%d files uploaded.' % len(vals_list))
 
     # ──────────────────────────────────────────────
     # EDIT / UPDATE / DELETE
@@ -204,6 +222,9 @@ class StudyMaterialPortal(http.Controller, PortalMixin):
         vals = self._clean_vals(kw)
         if not vals['name']:
             return self._redirect_with_msg(edit_url, 'The title is required.', error=True)
+        upload_error = self._get_uploads('file')[1]
+        if upload_error:
+            return self._redirect_with_msg(edit_url, UPLOAD_ERRORS[upload_error], error=True)
         uploaded_file = kw.get('file')
         try:
             if uploaded_file and getattr(uploaded_file, 'filename', None):

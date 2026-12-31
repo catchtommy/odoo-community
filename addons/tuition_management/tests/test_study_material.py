@@ -298,3 +298,38 @@ class TestStudyMaterialPortalPages(HttpCase):
         self.assertEqual(self._materials('SMP Notes A').uploaded_by_role, 'student')
         self.assertIn('SMP Notes A', page)
         self.assertNotIn('SMP Child B', page)
+
+    def _upload_many(self, title, *filenames):
+        return self.url_open('/my/study-materials/upload', data={
+            'csrf_token': http.Request.csrf_token(self), 'enrollment_id': self.enr_a.id,
+            'name': title, 'material_type': 'notes',
+        }, files=[('file', (name, name.encode(), 'text/plain')) for name in filenames]).text
+
+    def test_upload_several_files(self):
+        self.authenticate('smp_student', 'smp_student')
+        domain = [('student_id', '=', self.child_a.id)]
+        Material = self.env['course.study.material']
+        self.assertIn('2 files uploaded', self._upload_many('Algebra', 'one.txt', 'two.txt'))
+        self.assertEqual(set(Material.search(domain).mapped('name')), {'Algebra - one', 'Algebra - two'})
+        self.assertEqual(
+            {m.file_name: base64.b64decode(m.file) for m in Material.search(domain)},
+            {'one.txt': b'one.txt', 'two.txt': b'two.txt'})
+
+        self._upload_many('', 'three.txt', 'four.txt')  # no title: file names
+        self.assertEqual(Material.search_count(domain + [('name', 'in', ['three', 'four'])]), 2)
+
+    def test_one_bad_file_uploads_nothing(self):
+        self.authenticate('smp_student', 'smp_student')
+        page = self._upload_many('Mixed', 'good.txt', 'bad.exe')
+        self.assertIn('Nothing was uploaded', page)
+        self.assertIn('bad.exe', page)
+        self.assertFalse(self.env['course.study.material'].search([('student_id', '=', self.child_a.id)]))
+
+    def test_upload_over_20_mb_in_total_is_refused(self):
+        self.authenticate('smp_student', 'smp_student')
+        half = b'x' * (11 * 1024 * 1024)
+        page = self.url_open('/my/study-materials/upload', data={
+            'csrf_token': http.Request.csrf_token(self), 'enrollment_id': self.enr_a.id,
+        }, files=[('file', (name, half, 'text/plain')) for name in ('a.txt', 'b.txt')]).text
+        self.assertIn('larger than 20 MB', page)
+        self.assertFalse(self.env['course.study.material'].search([('student_id', '=', self.child_a.id)]))

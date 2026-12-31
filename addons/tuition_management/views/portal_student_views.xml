@@ -450,6 +450,12 @@
                 <i class="fa fa-check-circle"/> Assignment submitted successfully!
             </div>
         </t>
+        <t t-call="tuition_management.upload_error_banner"/>
+        <t t-if="request.params.get('submit_empty')">
+            <div style="background:#fef2f2;color:#b91c1c;border-radius:10px;padding:12px 16px;margin-bottom:16px;">
+                <i class="fa fa-exclamation-circle"/> Nothing was submitted. Please choose a file to upload, or write a note for your tutor.
+            </div>
+        </t>
 
         <div class="tm-card" style="margin-bottom:20px;">
             <div class="tm-card-body">
@@ -533,7 +539,7 @@
                     <div style="margin-top:12px;">
                         <div style="font-size:11px;font-weight:600;color:var(--tm-text-light);margin-bottom:6px;">Resources</div>
                         <t t-foreach="assignment.attachment_ids" t-as="att">
-                            <t t-set="res_submitted" t-value="bool(submission and att in submission.submitted_resource_ids)"/>
+                            <t t-set="res_submitted" t-value="bool(submission and submission.attachment_ids and att in submission.submitted_resource_ids)"/>
                             <div style="display:flex;align-items:center;gap:16px;padding:7px 10px;border-radius:6px;margin-bottom:4px;"
                                  t-attf-style="background:#{att_index % 2 == 0 and '#f8f9fb' or '#ffffff'};border:1px solid #eaecf0;">
                                 <span style="font-size:13px;color:var(--tm-text);min-width:20px;line-height:1.5;"><t t-esc="att_index + 1"/>.</span>
@@ -545,7 +551,11 @@
                                     <span class="tm-badge tm-badge-blue" style="white-space:nowrap;">Submitted</span>
                                 </t>
                                 <t t-if="att in annotatable_atts">
-                                    <a t-attf-href="/my/assignments/#{assignment.id}/annotate/#{att.id}"
+                                    <a t-if="not annotation_enabled" t-attf-href="/web/content/#{att.id}?access_token=#{att.access_token}"
+                                       target="_blank" rel="noopener" class="tm-btn tm-btn-sm tm-btn-outline" style="white-space:nowrap;">
+                                        <i class="fa fa-eye"/> View
+                                    </a>
+                                    <a t-else="" t-attf-href="/my/assignments/#{assignment.id}/annotate/#{att.id}"
                                        class="tm-btn tm-btn-sm tm-btn-outline" style="white-space:nowrap;">
                                         <i class="fa fa-eye"/> <t t-if="res_submitted">View and Resubmit</t><t t-else="">View and Submit</t>
                                     </a>
@@ -624,7 +634,11 @@
                                         <i class="fa fa-paperclip" style="font-size:12px;"/><t t-esc="att.name"/>
                                     </a>
                                     <t t-if="att in annotatable_atts">
-                                        <a t-attf-href="/my/assignments/#{assignment.id}/annotate/#{att.id}"
+                                        <a t-if="not annotation_enabled" t-attf-href="/web/content/#{att.id}?access_token=#{att.access_token}"
+                                           target="_blank" rel="noopener" class="tm-btn tm-btn-sm tm-btn-outline" style="white-space:nowrap;">
+                                            <i class="fa fa-eye"/> View
+                                        </a>
+                                        <a t-else="" t-attf-href="/my/assignments/#{assignment.id}/annotate/#{att.id}"
                                            class="tm-btn tm-btn-sm tm-btn-outline" style="white-space:nowrap;">
                                             <i class="fa fa-eye"/> Preview
                                         </a>
@@ -646,6 +660,11 @@
                             </t>
                         </div>
                     </t>
+                    <t t-else="">
+                        <div style="margin-top:12px;font-size:13px;color:#b45309;">
+                            <i class="fa fa-exclamation-triangle"/> No file attached. Your tutor can't see any document for this submission.
+                        </div>
+                    </t>
                     <t t-if="submission.notes">
                         <div style="margin-top:12px;margin-bottom:16px;">
                             <div style="font-size:11px;font-weight:600;color:var(--tm-text-light);margin-bottom:6px;">Your Note</div>
@@ -659,8 +678,9 @@
                     <form t-attf-action="/my/assignments/#{assignment.id}/submit" method="POST" enctype="multipart/form-data" data-tm-compress-upload="1">
                         <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
                         <div style="margin-bottom:10px;">
-                            <label style="font-size:11px;font-weight:600;display:block;margin-bottom:4px;">Upload File (optional)</label>
-                            <input type="file" name="submission_file" class="form-control form-control-sm"/>
+                            <label style="font-size:11px;font-weight:600;display:block;margin-bottom:4px;">Upload Files</label>
+                            <input type="file" name="submission_file" multiple="multiple" data-tm-multi-upload="1" class="form-control form-control-sm"/>
+                            <div style="font-size:11px;color:var(--tm-text-light);margin-top:4px;">You can add more than one file, up to 20 MB in total. Choose again to add another.</div>
                         </div>
                         <div style="margin-bottom:12px;">
                             <label style="font-size:11px;font-weight:600;display:block;margin-bottom:4px;">Add a Note (optional)</label>
@@ -681,14 +701,15 @@
                 <div class="tm-card-body">
                     <div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:12px;color:#9a3412;">
                         <i class="fa fa-info-circle me-1"/>
-                        <t t-if="submission.status == 'rework'">Your tutor has requested a rework. Review the feedback above, then use this section to resubmit — it will replace your file/note above with a new attempt.</t>
-                        <t t-else="">Already submitted, but need to make a change? Use this section only if you want to replace your submission above with a new attempt.</t>
+                        <t t-if="submission.status == 'rework'">Your tutor has requested a rework. Review the feedback above, then use this section to resubmit. New files are added to the ones above and your note is replaced. To take an old file out, use Delete next to it.</t>
+                        <t t-else="">Already submitted, but need to make a change? New files are added to the ones above and your note is replaced. To take an old file out, use Delete next to it.</t>
                     </div>
                     <form t-attf-action="/my/assignments/#{assignment.id}/submit" method="POST" enctype="multipart/form-data" data-tm-compress-upload="1">
                         <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
                         <div style="margin-bottom:10px;">
-                            <label style="font-size:11px;font-weight:600;display:block;margin-bottom:4px;">Upload File (optional)</label>
-                            <input type="file" name="submission_file" class="form-control" style="width:100%;min-width:0;"/>
+                            <label style="font-size:11px;font-weight:600;display:block;margin-bottom:4px;">Upload Files</label>
+                            <input type="file" name="submission_file" multiple="multiple" data-tm-multi-upload="1" class="form-control" style="width:100%;min-width:0;"/>
+                            <div style="font-size:11px;color:var(--tm-text-light);margin-top:4px;">You can add more than one file, up to 20 MB in total. Choose again to add another.</div>
                         </div>
                         <div style="margin-bottom:12px;">
                             <label style="font-size:11px;font-weight:600;display:block;margin-bottom:4px;">Add a Note (optional)</label>
@@ -774,7 +795,8 @@
             <form t-attf-action="/my/assignments/#{assignment.id}/submit" method="POST"
                   enctype="multipart/form-data" data-annotation-form="1">
                 <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
-                <input type="hidden" name="annotated_image" class="tm-annotated-image-data"/>
+                <!-- Filled by portal_assignment_annotator.js on submit -->
+                <input type="file" name="annotated_file" class="tm-annotated-file" style="display:none;" tabindex="-1" aria-hidden="true"/>
                 <input type="hidden" name="source_attachment_id" t-att-value="attachment.id"/>
                 <div style="margin-bottom:10px;">
                     <label style="font-size:11px;font-weight:600;display:block;margin-bottom:4px;">Add a Note (optional)</label>

@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
 
+<template id="upload_error_banner" name="Portal: Upload Error">
+    <t t-if="upload_error">
+        <div style="background:#fef2f2;color:#b91c1c;border-radius:10px;padding:12px 16px;margin-bottom:16px;">
+            <i class="fa fa-exclamation-circle"/> <t t-esc="upload_error"/>
+        </div>
+    </t>
+</template>
+
 <!-- ═══════════════════════════════════════════════════ -->
 <!-- BASE SIDEBAR LAYOUT                                 -->
 <!-- Called by all portal pages as the outer shell       -->
@@ -10,7 +18,10 @@
         <t t-set="head_portal">
             <link rel="stylesheet" href="/tuition_management/static/src/css/portal.css?v=11"/>
             <t t-call="tuition_management.portal_tuition_css"/>
-            <script type="text/javascript" src="/tuition_management/static/src/js/portal_assignment_annotator.js"/>
+            <script type="text/javascript" src="/tuition_management/static/src/js/portal_assignment_annotator.js?v=2"/>
+            <script type="text/javascript" src="/tuition_management/static/src/js/portal_multi_upload.js?v=3"/>
+            <!-- This layout doesn't load web.assets_frontend, so load it here. -->
+            <script type="module" src="/tuition_management/static/src/study_material/upload_image_compress.js?v=2"/>
             <t t-out="head or ''"/>
         </t>
         <t t-set="head" t-value="head_portal"/>

@@ -9,7 +9,7 @@ import base64
 import json
 
 from ..services.file_compress import compress_upload
-from .portal_mixin import PortalMixin
+from .portal_mixin import ANNOTATION_ENABLED, PortalMixin
 
 
 class TutorPortal(http.Controller, PortalMixin):
@@ -586,6 +586,7 @@ class TutorPortal(http.Controller, PortalMixin):
             'tutor': tutor,
             'course': course,
             'page_name': 'tutor_course_detail',
+            'upload_error': self._upload_error_message(),
             'csrf_token': request.csrf_token(),
         })
 
@@ -599,6 +600,10 @@ class TutorPortal(http.Controller, PortalMixin):
         if not course.exists() or not self._tutor_has_course_access(tutor, course):
             return request.redirect('/my/tutor/courses')
 
+        uploaded_files, upload_error = self._get_uploads('attachment')
+        if upload_error:
+            return request.redirect(f'/my/tutor/courses/{course_id}/assignments/new?upload_error={upload_error}')
+
         is_draft = kw.get('draft', '0') == '1'
         vals = {
             'name': kw.get('name', ''),
@@ -611,7 +616,7 @@ class TutorPortal(http.Controller, PortalMixin):
         }
         assignment = request.env['course.assignment'].sudo().create(vals)
 
-        for uploaded_file in request.httprequest.files.getlist('attachment'):
+        for uploaded_file in uploaded_files:
             if uploaded_file and uploaded_file.filename:
                 attachment = request.env['ir.attachment'].sudo().create({
                     'name': uploaded_file.filename,
@@ -655,6 +660,8 @@ class TutorPortal(http.Controller, PortalMixin):
             'page_name': 'tutor_assignment_detail',
             'csrf_token': request.csrf_token(),
             'annotatable_atts': all_annotatable,
+            'annotation_enabled': ANNOTATION_ENABLED,
+            'upload_error': self._upload_error_message(),
         })
 
     @http.route(['/my/tutor/assignment/<int:assignment_id>/edit'], type='http',
@@ -666,6 +673,10 @@ class TutorPortal(http.Controller, PortalMixin):
         assignment = request.env['course.assignment'].sudo().browse(assignment_id)
         if not assignment.exists() or not self._tutor_has_course_access(tutor, assignment.course_id):
             return request.redirect('/my/tutor/courses')
+
+        uploaded_files, upload_error = self._get_uploads('attachment')
+        if upload_error:
+            return request.redirect(f'/my/tutor/assignment/{assignment_id}?upload_error={upload_error}')
 
         vals = {}
         if kw.get('name'):
@@ -693,7 +704,6 @@ class TutorPortal(http.Controller, PortalMixin):
                 to_del.unlink()
 
         # Handle new file uploads (supports multiple files)
-        uploaded_files = request.httprequest.files.getlist('attachment')
         for uploaded_file in uploaded_files:
             if uploaded_file and uploaded_file.filename:
                 att = request.env['ir.attachment'].sudo().create({
@@ -730,6 +740,8 @@ class TutorPortal(http.Controller, PortalMixin):
     @http.route(['/my/tutor/assignment/<int:assignment_id>/preview/<int:attachment_id>'],
                 type='http', auth='user', website=True)
     def portal_tutor_preview_attachment(self, assignment_id, attachment_id, **kw):
+        if not ANNOTATION_ENABLED:  # old links and bookmarks
+            return request.redirect('/my/tutor/assignment/%d' % assignment_id)
         tutor = self._get_tutor()
         if not tutor:
             return request.redirect('/my')
